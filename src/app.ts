@@ -1,5 +1,8 @@
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
 import express, { type Express } from "express";
+import { getAuth } from "./config/auth.js";
+import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import { notFound } from "./middlewares/notFound.js";
@@ -11,8 +14,21 @@ app.use(
   cors({
     origin: env.clientUrl,
     credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
+
+// Mount BetterAuth before express.json() so the request body stream stays intact
+app.all("/api/auth/{*splat}", async (req, res, next) => {
+  try {
+    await connectDB();
+    const handler = toNodeHandler(getAuth());
+    await handler(req, res);
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
