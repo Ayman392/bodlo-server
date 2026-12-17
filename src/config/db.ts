@@ -18,6 +18,15 @@ const cached: MongooseCache = globalThis.mongooseCache ?? {
 
 globalThis.mongooseCache = cached;
 
+export function isPlaceholderMongoUri(uri: string): boolean {
+  return (
+    !uri ||
+    uri.includes("<username>") ||
+    uri.includes("<password>") ||
+    uri.includes("<cluster>")
+  );
+}
+
 /**
  * Cached Mongoose connection helper for both long-running servers
  * and Vercel serverless functions.
@@ -27,8 +36,10 @@ export async function connectDB(): Promise<Mongoose> {
     return cached.conn;
   }
 
-  if (!env.mongodbUri) {
-    throw new Error("MONGODB_URI is not defined in environment variables.");
+  if (isPlaceholderMongoUri(env.mongodbUri)) {
+    throw new Error(
+      "MONGODB_URI is missing or still uses placeholder values. Set a real MongoDB URI in bodlo-server/.env."
+    );
   }
 
   if (!cached.promise) {

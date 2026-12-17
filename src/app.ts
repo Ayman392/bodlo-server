@@ -48,7 +48,10 @@ app.get("/", (_req, res) => {
 });
 
 // Ensure MongoDB connection is ready for all API endpoints (local + Vercel serverless)
-app.use(["/api", "/api/v1"], async (_req, _res, next) => {
+app.use(["/api", "/api/v1"], async (req, _res, next) => {
+  if (req.path === "/health") {
+    return next();
+  }
   try {
     if (env.mongodbUri) {
       await connectDB();
