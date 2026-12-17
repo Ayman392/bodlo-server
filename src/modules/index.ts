@@ -4,6 +4,8 @@ import { analyticsRoutes } from "./analytics/analytics.routes.js";
 import { assistantRoutes } from "./assistant/assistant.routes.js";
 import { categoryRoutes } from "./categories/category.routes.js";
 import { listingRoutes } from "./listings/listing.routes.js";
+import { messageRoutes } from "./messages/message.routes.js";
+import { notificationRoutes } from "./notifications/notification.routes.js";
 import { orderRoutes } from "./orders/order.routes.js";
 import { paymentRoutes } from "./payments/payment.routes.js";
 import { reviewRoutes } from "./reviews/review.routes.js";
@@ -31,5 +33,7 @@ router.use("/payments", paymentRoutes);
 router.use("/reviews", reviewRoutes);
 router.use("/analytics", analyticsRoutes);
 router.use("/assistant", assistantRoutes);
+router.use("/messages", messageRoutes);
+router.use("/notifications", notificationRoutes);
 
 export const apiRoutes = router;
