@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { sendResponse } from "../utils/sendResponse.js";
 import { analyticsRoutes } from "./analytics/analytics.routes.js";
+import { assistantRoutes } from "./assistant/assistant.routes.js";
 import { categoryRoutes } from "./categories/category.routes.js";
 import { listingRoutes } from "./listings/listing.routes.js";
 import { orderRoutes } from "./orders/order.routes.js";
@@ -29,5 +30,6 @@ router.use("/orders", orderRoutes);
 router.use("/payments", paymentRoutes);
 router.use("/reviews", reviewRoutes);
 router.use("/analytics", analyticsRoutes);
+router.use("/assistant", assistantRoutes);
 
 export const apiRoutes = router;
