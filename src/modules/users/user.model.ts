@@ -1,0 +1,93 @@
+import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
+
+export type UserRole = "admin" | "user" | "seller";
+export type SellerStatus = "pending" | "approved" | "rejected";
+
+export interface IUser extends Document {
+  name: string;
+  email: string;
+  password?: string;
+  profileImage?: string;
+  phone?: string;
+  address?: string;
+  role: UserRole;
+  sellerStatus?: SellerStatus;
+  businessName?: string;
+  businessDescription?: string;
+  isBanned: boolean;
+  wishlist: Types.ObjectId[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const userSchema = new Schema<IUser>(
+  {
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    email: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+    },
+    password: {
+      type: String,
+      select: false,
+    },
+    profileImage: {
+      type: String,
+      default: "",
+    },
+    phone: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    address: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    role: {
+      type: String,
+      enum: ["admin", "user", "seller"],
+      default: "user",
+    },
+    sellerStatus: {
+      type: String,
+      enum: ["pending", "approved", "rejected"],
+    },
+    businessName: {
+      type: String,
+      trim: true,
+    },
+    businessDescription: {
+      type: String,
+      trim: true,
+    },
+    isBanned: {
+      type: Boolean,
+      default: false,
+    },
+    wishlist: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "Listing",
+      },
+    ],
+  },
+  {
+    timestamps: true,
+    collection: "users",
+  }
+);
+
+userSchema.index({ role: 1, sellerStatus: 1 });
+
+export const User: Model<IUser> =
+  (mongoose.models.User as Model<IUser>) ||
+  mongoose.model<IUser>("User", userSchema, "users");
