@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { sendResponse } from "../utils/sendResponse.js";
+import { categoryRoutes } from "./categories/category.routes.js";
 import { sellerApplicationRoutes } from "./sellerApplications/sellerApplication.routes.js";
 import { userRoutes } from "./users/user.routes.js";
 
@@ -17,5 +18,6 @@ router.get("/health", (_req, res) => {
 
 router.use("/users", userRoutes);
 router.use("/seller-applications", sellerApplicationRoutes);
+router.use("/categories", categoryRoutes);
 
 export const apiRoutes = router;
