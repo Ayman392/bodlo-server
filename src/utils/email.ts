@@ -162,3 +162,78 @@ export async function sendPriceDropEmail(params: {
     `,
   });
 }
+
+export async function sendOrderPaymentConfirmationEmails(params: {
+  buyer: { name: string; email: string };
+  seller: { name: string; email: string };
+  orderId: string;
+  listingTitle: string;
+  amount: number;
+  transactionId: string;
+  shippingAddress: string;
+}): Promise<void> {
+  await Promise.allSettled([
+    sendBodloEmail({
+      to: params.buyer.email,
+      subject: `Bodlo Order Confirmed: "${params.listingTitle}"`,
+      title: "Payment Received & Order Confirmed",
+      bodyHtml: `
+        <p>Hi ${params.buyer.name},</p>
+        <p>Thank you for your purchase on <strong>Bodlo</strong>! Your payment has been verified and your order is confirmed.</p>
+        <ul>
+          <li><strong>Item:</strong> ${params.listingTitle}</li>
+          <li><strong>Amount Paid:</strong> $${params.amount.toFixed(2)}</li>
+          <li><strong>Order ID:</strong> ${params.orderId}</li>
+          <li><strong>Transaction ID:</strong> ${params.transactionId}</li>
+          <li><strong>Shipping Address:</strong> ${params.shippingAddress}</li>
+        </ul>
+        <p><a href="${env.clientUrl}/dashboard" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:8px;">Track Your Order</a></p>
+      `,
+    }),
+    sendBodloEmail({
+      to: params.seller.email,
+      subject: `New Paid Order on Bodlo: "${params.listingTitle}"`,
+      title: "You Made a Sale on Bodlo!",
+      bodyHtml: `
+        <p>Hi ${params.seller.name},</p>
+        <p>Great news! <strong>${params.buyer.name}</strong> has purchased your listing <strong>${params.listingTitle}</strong>.</p>
+        <ul>
+          <li><strong>Sale Amount:</strong> $${params.amount.toFixed(2)}</li>
+          <li><strong>Order ID:</strong> ${params.orderId}</li>
+          <li><strong>Transaction ID:</strong> ${params.transactionId}</li>
+          <li><strong>Ship To:</strong> ${params.shippingAddress}</li>
+        </ul>
+        <p>Please prepare the item for shipment and mark it as shipped in your Seller Dashboard.</p>
+        <p><a href="${env.clientUrl}/dashboard" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:8px;">Manage Order</a></p>
+      `,
+    }),
+  ]);
+}
+
+export async function sendOrderStatusUpdateEmail(params: {
+  to: string;
+  recipientName: string;
+  orderId: string;
+  listingTitle: string;
+  status: "shipped" | "delivered" | "cancelled" | "refunded";
+  reason?: string;
+}): Promise<void> {
+  const statusLabels: Record<typeof params.status, string> = {
+    shipped: "Your Bodlo order has shipped!",
+    delivered: "Your Bodlo order was marked delivered",
+    cancelled: "Your Bodlo order has been cancelled",
+    refunded: "Your Bodlo order has been refunded",
+  };
+
+  await sendBodloEmail({
+    to: params.to,
+    subject: `${statusLabels[params.status]} — "${params.listingTitle}"`,
+    title: `Order ${params.status.charAt(0).toUpperCase() + params.status.slice(1)}`,
+    bodyHtml: `
+      <p>Hi ${params.recipientName},</p>
+      <p>Your order (<code>${params.orderId}</code>) for <strong>${params.listingTitle}</strong> is now marked as <strong>${params.status}</strong>.</p>
+      ${params.reason ? `<p><strong>Note:</strong> ${params.reason}</p>` : ""}
+      <p><a href="${env.clientUrl}/dashboard" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:8px;">View Order Details</a></p>
+    `,
+  });
+}

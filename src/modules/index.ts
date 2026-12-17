@@ -2,6 +2,8 @@ import { Router } from "express";
 import { sendResponse } from "../utils/sendResponse.js";
 import { categoryRoutes } from "./categories/category.routes.js";
 import { listingRoutes } from "./listings/listing.routes.js";
+import { orderRoutes } from "./orders/order.routes.js";
+import { paymentRoutes } from "./payments/payment.routes.js";
 import { sellerApplicationRoutes } from "./sellerApplications/sellerApplication.routes.js";
 import { userRoutes } from "./users/user.routes.js";
 
@@ -21,5 +23,7 @@ router.use("/users", userRoutes);
 router.use("/seller-applications", sellerApplicationRoutes);
 router.use("/categories", categoryRoutes);
 router.use("/listings", listingRoutes);
+router.use("/orders", orderRoutes);
+router.use("/payments", paymentRoutes);
 
 export const apiRoutes = router;
