@@ -40,6 +40,19 @@ app.get("/", (_req, res) => {
   });
 });
 
+// Ensure MongoDB connection is ready for all API endpoints (local + Vercel serverless)
+app.use(["/api", "/api/v1"], async (_req, _res, next) => {
+  try {
+    if (env.mongodbUri) {
+      await connectDB();
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.use("/api", apiRoutes);
 app.use("/api/v1", apiRoutes);
 
 app.use(notFound);

@@ -1,11 +1,13 @@
 import { Router } from "express";
 import { sendResponse } from "../utils/sendResponse.js";
+import { sellerApplicationRoutes } from "./sellerApplications/sellerApplication.routes.js";
+import { userRoutes } from "./users/user.routes.js";
 
 const router = Router();
 
 router.get("/health", (_req, res) => {
   sendResponse(res, 200, {
-    message: "Bodlo API v1 is healthy",
+    message: "Bodlo API is healthy",
     data: {
       service: "bodlo-server",
       timestamp: new Date().toISOString(),
@@ -13,9 +15,7 @@ router.get("/health", (_req, res) => {
   });
 });
 
-// Register feature module routers here as they are built:
-// router.use("/listings", listingRoutes);
-// router.use("/orders", orderRoutes);
-// router.use("/messages", messageRoutes);
+router.use("/users", userRoutes);
+router.use("/seller-applications", sellerApplicationRoutes);
 
 export const apiRoutes = router;
