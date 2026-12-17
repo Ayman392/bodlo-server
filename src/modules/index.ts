@@ -4,6 +4,7 @@ import { categoryRoutes } from "./categories/category.routes.js";
 import { listingRoutes } from "./listings/listing.routes.js";
 import { orderRoutes } from "./orders/order.routes.js";
 import { paymentRoutes } from "./payments/payment.routes.js";
+import { reviewRoutes } from "./reviews/review.routes.js";
 import { sellerApplicationRoutes } from "./sellerApplications/sellerApplication.routes.js";
 import { userRoutes } from "./users/user.routes.js";
 
@@ -25,5 +26,6 @@ router.use("/categories", categoryRoutes);
 router.use("/listings", listingRoutes);
 router.use("/orders", orderRoutes);
 router.use("/payments", paymentRoutes);
+router.use("/reviews", reviewRoutes);
 
 export const apiRoutes = router;
