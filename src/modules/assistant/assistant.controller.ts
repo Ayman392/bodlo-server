@@ -60,7 +60,18 @@ const BANGLADESH_LOCATIONS = [
   "dhaka",
 ];
 
-const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
+function getModelsToTry(): string[] {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  return Array.from(
+    new Set([
+      ...(configured ? [configured] : []),
+      "gemini-3.5-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
+      "gemini-2.0-flash",
+    ])
+  );
+}
 
 const SIMPLE_GREETING_PATTERN =
   /^(?:hi|hey|hello|heya|yo|hola|salam|assalam(?:u|o)?\s*alaikum|good\s*(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|sup)[\s!.,?]*$/i;
@@ -73,24 +84,122 @@ function isSimpleGreeting(message: string): boolean {
   return trimmed.length <= 40 && SIMPLE_GREETING_PATTERN.test(trimmed);
 }
 
-function logGeminiError(label: string, error: unknown): void {
+function getErrorMeta(error: unknown): { status?: number | string; message: string } {
   const errObj = error as
     | { status?: number; statusCode?: number; code?: string; message?: string }
     | undefined;
-  const status = errObj?.status ?? errObj?.statusCode ?? errObj?.code ?? "unknown";
-  const msg = errObj?.message ?? String(error);
-  console.error(`Gemini error [${label}] (status=${status}): ${msg}`);
-  console.error(error);
+  return {
+    status: errObj?.status ?? errObj?.statusCode ?? errObj?.code,
+    message: errObj?.message ?? String(error),
+  };
 }
 
-let genAiClient: GoogleGenAI | null = null;
+let cachedGenAiClient: GoogleGenAI | null = null;
+let cachedApiKey = "";
 
 function getGenAI(): GoogleGenAI | null {
-  if (!env.gemini.apiKey) return null;
-  if (!genAiClient) {
-    genAiClient = new GoogleGenAI({ apiKey: env.gemini.apiKey });
+  const apiKey = (process.env.GEMINI_API_KEY || env.gemini.apiKey || "").trim();
+  if (!apiKey) return null;
+  if (!cachedGenAiClient || cachedApiKey !== apiKey) {
+    cachedGenAiClient = new GoogleGenAI({ apiKey });
+    cachedApiKey = apiKey;
   }
-  return genAiClient;
+  return cachedGenAiClient;
+}
+
+function buildGeminiContents(
+  history: HistoryTurn[],
+  currentMessage: string
+): Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> {
+  const sanitized: Array<{ role: "user" | "model"; text: string }> = [];
+
+  for (const turn of history.slice(-8)) {
+    const role: "user" | "model" | null =
+      turn.role === "user"
+        ? "user"
+        : turn.role === "assistant" || turn.role === "model"
+          ? "model"
+          : null;
+    const text = (turn.text ?? turn.content ?? "").trim();
+    if (!role || !text) continue;
+
+    // Gemini contents must begin with a user turn
+    if (sanitized.length === 0 && role === "model") continue;
+
+    // Merge consecutive same-role turns so roles strictly alternate
+    const prev = sanitized[sanitized.length - 1];
+    if (prev && prev.role === role) {
+      prev.text = `${prev.text}\n${text}`;
+    } else {
+      sanitized.push({ role, text });
+    }
+  }
+
+  const trimmedMessage = currentMessage.trim();
+  if (trimmedMessage) {
+    const prev = sanitized[sanitized.length - 1];
+    if (prev && prev.role === "user") {
+      prev.text = `${prev.text}\n${trimmedMessage}`;
+    } else {
+      sanitized.push({ role: "user", text: trimmedMessage });
+    }
+  }
+
+  return sanitized.map((entry) => ({
+    role: entry.role,
+    parts: [{ text: entry.text }],
+  }));
+}
+
+function parseAssistantJson(
+  rawText: string,
+  defaultFollowUps: string[]
+): AssistantModelOutput {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (!stripped) {
+    return {
+      reply:
+        "I couldn't generate a response right now. Please try rephrasing your question.",
+      recommendedListingIds: [],
+      followUps: defaultFollowUps,
+    };
+  }
+
+  try {
+    const candidate = JSON.parse(stripped) as Partial<AssistantModelOutput>;
+    const rawFollowUps = Array.isArray(candidate.followUps)
+      ? candidate.followUps
+      : Array.isArray(candidate.suggestedPrompts)
+        ? candidate.suggestedPrompts
+        : [];
+
+    return {
+      reply:
+        typeof candidate.reply === "string" && candidate.reply.trim()
+          ? candidate.reply.trim()
+          : stripped,
+      recommendedListingIds: Array.isArray(candidate.recommendedListingIds)
+        ? candidate.recommendedListingIds.filter(
+            (id): id is string => typeof id === "string"
+          )
+        : [],
+      followUps: rawFollowUps
+        .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+        .slice(0, 3),
+    };
+  } catch {
+    // Inner try/catch: return raw text as reply instead of failing the request
+    return {
+      reply: stripped,
+      recommendedListingIds: [],
+      followUps: defaultFollowUps,
+    };
+  }
 }
 
 function extractBudgetMax(message: string): number | null {
@@ -460,9 +569,7 @@ export const chatWithBodloAssistant = catchAsync(
     const ai = getGenAI();
 
     if (!ai) {
-      console.error(
-        "Gemini error [config]: GEMINI_API_KEY is missing or empty in bodlo-server/.env"
-      );
+      console.error("[AI] GEMINI_API_KEY is missing in bodlo-server/.env");
       const offlineReply = greeting
         ? "Hey! I'm Bodlo Assistant. Tell me what you're looking for (category, budget in ৳, or location) or ask how buying, selling, and SSLCommerz checkout work on Bodlo."
         : fallbackRecommendations.length > 0
@@ -478,6 +585,9 @@ export const chatWithBodloAssistant = catchAsync(
         followUps: defaultFollowUps,
         suggestedPrompts: defaultFollowUps,
         degraded: true,
+        ...(env.nodeEnv !== "production"
+          ? { debugError: "GEMINI_API_KEY is missing in bodlo-server/.env" }
+          : {}),
         data: {
           reply: offlineReply,
           listings: fallbackRecommendations,
@@ -491,16 +601,7 @@ export const chatWithBodloAssistant = catchAsync(
     }
 
     const systemInstruction = buildSystemInstruction(categories, listings);
-    const contents = [
-      ...recentHistory.map((turn) => ({
-        role: turn.role === "user" ? "user" : "model",
-        parts: [{ text: turn.text ?? turn.content ?? "" }],
-      })),
-      {
-        role: "user",
-        parts: [{ text: message }],
-      },
-    ];
+    const contents = buildGeminiContents(recentHistory, message);
 
     const responseSchema = {
       type: Type.OBJECT,
@@ -521,25 +622,42 @@ export const chatWithBodloAssistant = catchAsync(
     try {
       let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null =
         null;
+      let usedModel = "";
       let lastError: unknown = null;
 
-      for (const modelName of GEMINI_MODELS) {
-        try {
-          response = await ai.models.generateContent({
-            model: modelName,
-            contents,
-            config: {
-              systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema,
-            },
-          });
-          lastError = null;
-          break;
-        } catch (err) {
-          lastError = err;
-          logGeminiError(modelName, err);
+      for (const modelName of getModelsToTry()) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            response = await ai.models.generateContent({
+              model: modelName,
+              contents,
+              config: {
+                systemInstruction,
+                responseMimeType: "application/json",
+                responseSchema,
+              },
+            });
+            usedModel = modelName;
+            lastError = null;
+            break;
+          } catch (err) {
+            lastError = err;
+            const meta = getErrorMeta(err);
+            console.error("[AI] Gemini call failed:", {
+              model: modelName,
+              attempt: attempt + 1,
+              status: meta.status,
+              message: meta.message,
+            });
+            // Retry once on transient 503 high-demand spikes before moving to fallback model
+            if (meta.status === 503 && attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 450));
+              continue;
+            }
+            break;
+          }
         }
+        if (response) break;
       }
 
       if (!response) {
@@ -547,40 +665,7 @@ export const chatWithBodloAssistant = catchAsync(
       }
 
       const rawText = response.text?.trim() ?? "";
-      let parsed: AssistantModelOutput = {
-        reply:
-          "I couldn't generate a response right now. Please try rephrasing your question.",
-        recommendedListingIds: [],
-        followUps: defaultFollowUps,
-      };
-
-      if (rawText) {
-        try {
-          const candidate = JSON.parse(rawText) as Partial<AssistantModelOutput>;
-          const rawFollowUps = Array.isArray(candidate.followUps)
-            ? candidate.followUps
-            : Array.isArray(candidate.suggestedPrompts)
-              ? candidate.suggestedPrompts
-              : [];
-
-          parsed = {
-            reply:
-              typeof candidate.reply === "string" && candidate.reply.trim()
-                ? candidate.reply.trim()
-                : rawText,
-            recommendedListingIds: Array.isArray(candidate.recommendedListingIds)
-              ? candidate.recommendedListingIds.filter(
-                  (id): id is string => typeof id === "string"
-                )
-              : [],
-            followUps: rawFollowUps
-              .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
-              .slice(0, 3),
-          };
-        } catch {
-          parsed.reply = rawText;
-        }
-      }
+      const parsed = parseAssistantJson(rawText, defaultFollowUps);
 
       const recommendedListings = greeting
         ? []
@@ -602,17 +687,26 @@ export const chatWithBodloAssistant = catchAsync(
         recommendedListings,
         followUps: finalFollowUps,
         suggestedPrompts: finalFollowUps,
+        degraded: false,
+        model: usedModel,
         data: {
           reply: parsed.reply,
           listings: recommendedListings,
           recommendedListings,
           followUps: finalFollowUps,
           suggestedPrompts: finalFollowUps,
+          degraded: false,
+          model: usedModel,
           groundedCatalogCount: listings.length,
         },
       });
     } catch (error) {
-      logGeminiError("all-models-failed", error);
+      const meta = getErrorMeta(error);
+      console.error("[AI] Gemini call failed:", {
+        model: "all-models-failed",
+        status: meta.status,
+        message: meta.message,
+      });
 
       const errorReply = greeting
         ? "Hey! I'm having a quick hiccup reaching Gemini right now. Please try again in a moment, or browse listings directly on Bodlo."
@@ -629,6 +723,7 @@ export const chatWithBodloAssistant = catchAsync(
         followUps: defaultFollowUps,
         suggestedPrompts: defaultFollowUps,
         degraded: true,
+        ...(env.nodeEnv !== "production" ? { debugError: meta.message } : {}),
         data: {
           reply: errorReply,
           listings: fallbackRecommendations,
@@ -636,6 +731,7 @@ export const chatWithBodloAssistant = catchAsync(
           followUps: defaultFollowUps,
           suggestedPrompts: defaultFollowUps,
           degraded: true,
+          ...(env.nodeEnv !== "production" ? { debugError: meta.message } : {}),
         },
       });
     }
