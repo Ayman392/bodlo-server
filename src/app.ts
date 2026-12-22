@@ -1,6 +1,9 @@
 import { toNodeHandler } from "better-auth/node";
+import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
+import helmet from "helmet";
+import morgan from "morgan";
 import { getAuth } from "./config/auth.js";
 import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
@@ -11,6 +14,12 @@ import { apiRoutes } from "./modules/index.js";
 export const app: Express = express();
 
 app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
+
+app.use(
   cors({
     origin: env.clientUrl,
     credentials: true,
@@ -18,6 +27,11 @@ app.use(
     allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
+
+app.use(cookieParser());
+if (env.nodeEnv !== "test") {
+  app.use(morgan("dev"));
+}
 
 // Mount BetterAuth before express.json() so the request body stream stays intact
 app.all("/api/auth/{*splat}", async (req, res, next) => {

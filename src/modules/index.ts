@@ -1,5 +1,4 @@
 import { Router } from "express";
-import { sendResponse } from "../utils/sendResponse.js";
 import { analyticsRoutes } from "./analytics/analytics.routes.js";
 import { assistantRoutes } from "./assistant/assistant.routes.js";
 import { categoryRoutes } from "./categories/category.routes.js";
@@ -15,11 +14,16 @@ import { userRoutes } from "./users/user.routes.js";
 const router = Router();
 
 router.get("/health", (_req, res) => {
-  sendResponse(res, 200, {
+  const timestamp = new Date().toISOString();
+  res.status(200).json({
+    success: true,
+    status: "ok",
+    service: "bodlo-server",
     message: "Bodlo API is healthy",
+    timestamp,
     data: {
       service: "bodlo-server",
-      timestamp: new Date().toISOString(),
+      timestamp,
     },
   });
 });
