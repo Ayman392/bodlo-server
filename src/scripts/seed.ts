@@ -189,6 +189,8 @@ async function seed() {
   const categoryDocs = await Category.insertMany([
     {
       name: "Electronics",
+      slug: "electronics",
+      icon: "Smartphone",
       description:
         "Smartphones, laptops, cameras, audio gear, and verified smartwatches.",
       image:
@@ -197,6 +199,8 @@ async function seed() {
     },
     {
       name: "Furniture",
+      slug: "furniture",
+      icon: "Sofa",
       description:
         "Study desks, ergonomic chairs, bookshelves, and compact home furniture.",
       image:
@@ -205,6 +209,8 @@ async function seed() {
     },
     {
       name: "Books & Study",
+      slug: "books-study",
+      icon: "BookOpen",
       description:
         "University textbooks, admission prep guides, novels, and study kits.",
       image:
@@ -213,6 +219,8 @@ async function seed() {
     },
     {
       name: "Fashion",
+      slug: "fashion",
+      icon: "Shirt",
       description:
         "Pre-loved jackets, sneakers, backpacks, watches, and everyday wear.",
       image:
@@ -221,6 +229,8 @@ async function seed() {
     },
     {
       name: "Cycles & Sports",
+      slug: "cycles-sports",
+      icon: "Bike",
       description:
         "Commuter bicycles, helmets, badminton rackets, and fitness equipment.",
       image:
@@ -229,6 +239,8 @@ async function seed() {
     },
     {
       name: "Home Appliances",
+      slug: "home-appliances",
+      icon: "Lamp",
       description:
         "Microwaves, blenders, air coolers, electric kettles, and room heaters.",
       image:
@@ -237,7 +249,9 @@ async function seed() {
     },
   ]);
 
-  const categoryMap = new Map(categoryDocs.map((cat) => [cat.name, cat._id]));
+  const categoryMap = new Map(
+    categoryDocs.map((cat) => [cat.name, { id: cat._id, slug: cat.slug }])
+  );
   const sellerMap = {
     seller1: seller1._id,
     seller2: seller2._id,
@@ -725,8 +739,8 @@ async function seed() {
 
   const insertedListings = await Listing.insertMany(
     listingSeeds.map((item) => {
-      const categoryId = categoryMap.get(item.categoryName);
-      if (!categoryId) {
+      const cat = categoryMap.get(item.categoryName);
+      if (!cat) {
         throw new Error(`Missing seeded category: ${item.categoryName}`);
       }
       return {
@@ -734,7 +748,9 @@ async function seed() {
         description: item.description,
         images: item.images,
         price: item.price,
-        categoryId,
+        currency: "BDT",
+        categoryId: cat.id,
+        categorySlug: cat.slug,
         condition: item.condition,
         location: item.location,
         sellerId: sellerMap[item.seller],

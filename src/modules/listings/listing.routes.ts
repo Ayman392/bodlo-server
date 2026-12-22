@@ -10,10 +10,12 @@ import {
   createListingSeller,
   deleteListingSeller,
   featureListingAdmin,
+  getFeaturedListings,
   getListingById,
   getMyListingsSeller,
   getPublicListings,
   listListingsAdmin,
+  moderateListingAdmin,
   rejectListingAdmin,
   removeListingAdmin,
   updateListingSeller,
@@ -25,22 +27,32 @@ import {
   listingIdParamSchema,
   listingReasonSchema,
   listListingsQuerySchema,
+  moderateListingSchema,
   updateListingSchema,
 } from "./listing.validation.js";
 
 const router = Router();
 
-// Public browse with search, filter, sort & pagination
+// Public discovery (static routes registered before /:id)
 router.get(
   "/",
   validateRequest({ query: listListingsQuerySchema }),
   getPublicListings
 );
+router.get("/featured", getFeaturedListings);
 
 // Seller dashboard listings
+router.get("/mine", verifyAuth, requireApprovedSeller, getMyListingsSeller);
 router.get("/my", verifyAuth, requireApprovedSeller, getMyListingsSeller);
 
 // Admin moderation list
+router.get(
+  "/admin/all",
+  verifyAuth,
+  requireRole("admin"),
+  validateRequest({ query: adminListListingsQuerySchema }),
+  listListingsAdmin
+);
 router.get(
   "/admin",
   verifyAuth,
@@ -49,14 +61,14 @@ router.get(
   listListingsAdmin
 );
 
-// Public single listing detail (increments views)
+// Public single listing detail (increments views, attaches sellerStats)
 router.get(
   "/:id",
   validateRequest({ params: listingIdParamSchema }),
   getListingById
 );
 
-// Approved seller CRUD
+// Approved seller create
 router.post(
   "/",
   verifyAuth,
@@ -65,10 +77,10 @@ router.post(
   createListingSeller
 );
 
+// Owner (approved seller) or admin update / delete
 router.patch(
   "/:id",
   verifyAuth,
-  requireApprovedSeller,
   validateRequest({
     params: listingIdParamSchema,
     body: updateListingSchema,
@@ -79,12 +91,22 @@ router.patch(
 router.delete(
   "/:id",
   verifyAuth,
-  requireApprovedSeller,
   validateRequest({ params: listingIdParamSchema }),
   deleteListingSeller
 );
 
 // Admin moderation actions
+router.patch(
+  "/:id/moderate",
+  verifyAuth,
+  requireRole("admin"),
+  validateRequest({
+    params: listingIdParamSchema,
+    body: moderateListingSchema,
+  }),
+  moderateListingAdmin
+);
+
 router.patch(
   "/:id/approve",
   verifyAuth,

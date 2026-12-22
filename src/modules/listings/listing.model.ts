@@ -1,6 +1,13 @@
 import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
 
-export type ListingCondition = "new" | "like-new" | "used" | "refurbished";
+export type ListingCondition =
+  | "new"
+  | "like-new"
+  | "good"
+  | "fair"
+  | "used"
+  | "refurbished";
+
 export type ListingStatus =
   | "pending"
   | "approved"
@@ -13,7 +20,9 @@ export interface IListing extends Document {
   description: string;
   images: string[];
   price: number;
+  currency: string;
   categoryId: Types.ObjectId;
+  categorySlug?: string;
   condition: ListingCondition;
   location: string;
   sellerId: Types.ObjectId;
@@ -47,14 +56,25 @@ const listingSchema = new Schema<IListing>(
       required: true,
       min: 0,
     },
+    currency: {
+      type: String,
+      default: "BDT",
+      trim: true,
+    },
     categoryId: {
       type: Schema.Types.ObjectId,
       ref: "Category",
       required: true,
     },
+    categorySlug: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      index: true,
+    },
     condition: {
       type: String,
-      enum: ["new", "like-new", "used", "refurbished"],
+      enum: ["new", "like-new", "good", "fair", "used", "refurbished"],
       required: true,
     },
     location: {
@@ -100,6 +120,13 @@ const listingSchema = new Schema<IListing>(
 listingSchema.index({ categoryId: 1, status: 1 });
 listingSchema.index({ sellerId: 1, status: 1 });
 listingSchema.index({ price: 1 });
+listingSchema.index({
+  status: 1,
+  categorySlug: 1,
+  price: 1,
+  condition: 1,
+  createdAt: -1,
+});
 listingSchema.index({ title: "text", description: "text", location: "text" });
 
 export const Listing: Model<IListing> =

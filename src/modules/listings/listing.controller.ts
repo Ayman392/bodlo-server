@@ -11,9 +11,12 @@ import {
   createNotification,
 } from "../../utils/notification.js";
 import { escapeRegex } from "../../utils/regex.js";
+import { AUTH_COOKIE_NAME, verifyJwtToken } from "../../utils/jwt.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { Category } from "../categories/category.model.js";
+import { toSlug } from "../categories/category.controller.js";
 import { Order } from "../orders/order.model.js";
+import { Review } from "../reviews/review.model.js";
 import { User } from "../users/user.model.js";
 import { Listing, type ListingCondition } from "./listing.model.js";
 import {
@@ -25,7 +28,7 @@ import {
 const ACTIVE_ORDER_STATUSES = ["confirmed", "shipped", "delivered"] as const;
 
 function buildSortStage(
-  sort: "price_asc" | "price_desc" | "newest" | "popular"
+  sort: "price_asc" | "price_desc" | "newest" | "oldest" | "popular"
 ): Record<string, SortOrder> {
   switch (sort) {
     case "price_asc":
@@ -34,10 +37,37 @@ function buildSortStage(
       return { price: -1, createdAt: -1 };
     case "popular":
       return { views: -1, createdAt: -1 };
+    case "oldest":
+      return { createdAt: 1 };
     case "newest":
     default:
       return { createdAt: -1 };
   }
+}
+
+async function resolveOptionalUser(req: Request) {
+  const cookieToken =
+    typeof req.cookies?.[AUTH_COOKIE_NAME] === "string"
+      ? req.cookies[AUTH_COOKIE_NAME]
+      : null;
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    authHeader && authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : null;
+
+  for (const token of [cookieToken, bearerToken]) {
+    if (!token) continue;
+    const payload = verifyJwtToken(token);
+    const userId = payload?.sub || payload?.userId;
+    if (userId && Types.ObjectId.isValid(userId)) {
+      const user = await User.findById(userId).select("_id role").lean();
+      if (user) {
+        return { id: user._id.toString(), role: user.role };
+      }
+    }
+  }
+  return null;
 }
 
 export const getPublicListings = catchAsync(
@@ -63,33 +93,28 @@ export const getPublicListings = catchAsync(
 
     if (search) {
       const regex = new RegExp(escapeRegex(search), "i");
-      filter.$or = [{ title: regex }, { description: regex }];
+      filter.$or = [{ title: regex }, { description: regex }, { location: regex }];
     }
 
     if (category) {
       if (Types.ObjectId.isValid(category)) {
         filter.categoryId = new Types.ObjectId(category);
       } else {
+        const normalizedSlug = toSlug(category);
         const matchedCategory = await Category.findOne({
-          name: new RegExp(`^${escapeRegex(category)}$`, "i"),
+          $or: [
+            { slug: normalizedSlug },
+            { name: new RegExp(`^${escapeRegex(category)}$`, "i") },
+          ],
         })
-          .select("_id")
+          .select("_id slug")
           .lean();
 
         if (!matchedCategory) {
-          res.status(200).json({
-            success: true,
-            message: "Listings fetched successfully",
-            total: 0,
-            totalPages: 0,
-            currentPage: page,
-            limit,
-            meta: { total: 0, totalPages: 0, currentPage: page, limit },
-            data: [],
-          });
-          return;
+          filter.categorySlug = normalizedSlug;
+        } else {
+          filter.categoryId = matchedCategory._id;
         }
-        filter.categoryId = matchedCategory._id;
       }
     }
 
@@ -137,8 +162,8 @@ export const getPublicListings = catchAsync(
 
     const [listings, total] = await Promise.all([
       Listing.find(filter)
-        .populate("categoryId", "name image")
-        .populate("sellerId", "name businessName profileImage sellerStatus")
+        .populate("categoryId", "name slug icon image")
+        .populate("sellerId", "name businessName profileImage location isVerified sellerStatus")
         .sort(sortStage)
         .skip(skip)
         .limit(limit)
@@ -153,14 +178,34 @@ export const getPublicListings = catchAsync(
       message: "Listings fetched successfully",
       total,
       totalPages,
+      page,
       currentPage: page,
       limit,
       meta: {
         total,
         totalPages,
+        page,
         currentPage: page,
         limit,
       },
+      data: listings,
+    });
+  }
+);
+
+export const getFeaturedListings = catchAsync(
+  async (_req: Request, res: Response) => {
+    const listings = await Listing.find({
+      status: { $in: ["approved", "active"] },
+    })
+      .populate("categoryId", "name slug icon image")
+      .populate("sellerId", "name businessName profileImage location isVerified sellerStatus")
+      .sort({ isFeatured: -1, createdAt: -1 })
+      .limit(8)
+      .lean();
+
+    sendResponse(res, 200, {
+      message: "Featured listings fetched successfully",
       data: listings,
     });
   }
@@ -170,15 +215,35 @@ export const getListingById = catchAsync(
   async (req: Request, res: Response) => {
     const id = String(req.params.id);
 
+    const existing = await Listing.findById(id).select("status sellerId").lean();
+    if (!existing) {
+      throw new AppError(404, "Listing not found");
+    }
+
+    const isPublic =
+      existing.status === "approved" || existing.status === "active";
+
+    if (!isPublic) {
+      const requester = req.user
+        ? { id: req.user.id, role: req.user.role }
+        : await resolveOptionalUser(req);
+
+      const isOwner = requester?.id === existing.sellerId.toString();
+      const isAdmin = requester?.role === "admin";
+      if (!isOwner && !isAdmin) {
+        throw new AppError(404, "Listing not found");
+      }
+    }
+
     const listing = await Listing.findByIdAndUpdate(
       id,
       { $inc: { views: 1 } },
       { new: true }
     )
-      .populate("categoryId", "name description image")
+      .populate("categoryId", "name slug icon description image")
       .populate(
         "sellerId",
-        "name email profileImage businessName businessDescription phone address sellerStatus"
+        "name email profileImage businessName businessDescription phone address location isVerified sellerStatus createdAt"
       )
       .lean();
 
@@ -186,9 +251,33 @@ export const getListingById = catchAsync(
       throw new AppError(404, "Listing not found");
     }
 
+    const sellerObjectId =
+      typeof listing.sellerId === "object" && listing.sellerId && "_id" in listing.sellerId
+        ? (listing.sellerId as { _id: Types.ObjectId })._id
+        : (listing.sellerId as Types.ObjectId);
+
+    const [stats] = await Review.aggregate([
+      { $match: { sellerId: sellerObjectId } },
+      {
+        $group: {
+          _id: "$sellerId",
+          averageRating: { $avg: "$rating" },
+          reviewCount: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const sellerStats = {
+      averageRating: stats ? Number(stats.averageRating.toFixed(1)) : 0,
+      reviewCount: stats?.reviewCount ?? 0,
+    };
+
     sendResponse(res, 200, {
       message: "Listing fetched successfully",
-      data: listing,
+      data: {
+        ...listing,
+        sellerStats,
+      },
     });
   }
 );
@@ -235,20 +324,31 @@ export const createListingSeller = catchAsync(
       images,
       price,
       categoryId,
+      category: categoryAlias,
       condition,
       location,
+      specifications,
+      isNegotiable,
     } = req.body as {
       title: string;
       description: string;
       images: string[];
       price: number;
-      categoryId: string;
+      categoryId?: string;
+      category?: string;
       condition: ListingCondition;
       location: string;
+      specifications?: Record<string, string>;
+      isNegotiable?: boolean;
     };
 
+    const resolvedCategoryId = categoryId || categoryAlias;
+    if (!resolvedCategoryId) {
+      throw new AppError(400, "Category ID is required");
+    }
+
     const category = await Category.findOne({
-      _id: categoryId,
+      _id: resolvedCategoryId,
       isActive: true,
     }).lean();
 
@@ -261,9 +361,13 @@ export const createListingSeller = catchAsync(
       description,
       images,
       price,
-      categoryId,
+      currency: "BDT",
+      categoryId: resolvedCategoryId,
+      categorySlug: category.slug || toSlug(category.name),
       condition,
       location,
+      specifications: specifications ?? {},
+      isNegotiable: Boolean(isNegotiable),
       sellerId: req.user!.id,
       status: "pending",
       isFeatured: false,
@@ -286,8 +390,11 @@ export const updateListingSeller = catchAsync(
       images?: string[];
       price?: number;
       categoryId?: string;
+      category?: string;
       condition?: ListingCondition;
       location?: string;
+      specifications?: Record<string, string>;
+      isNegotiable?: boolean;
       status?: "active" | "sold";
     };
 
@@ -296,13 +403,32 @@ export const updateListingSeller = catchAsync(
       throw new AppError(404, "Listing not found");
     }
 
-    if (listing.sellerId.toString() !== req.user!.id) {
-      throw new AppError(403, "You can only edit your own listings");
+    const isAdmin = req.user!.role === "admin";
+    const isOwner = listing.sellerId.toString() === req.user!.id;
+
+    if (!isAdmin) {
+      if (req.user!.role !== "seller" || req.user!.sellerStatus !== "approved") {
+        throw new AppError(
+          403,
+          req.user!.sellerStatus === "pending"
+            ? "Your seller account is pending admin approval."
+            : "Access denied. Approved seller account required."
+        );
+      }
+      if (!isOwner) {
+        throw new AppError(403, "You can only edit your own listings");
+      }
     }
 
-    if (updates.categoryId) {
+    if (listing.status === "sold") {
+      throw new AppError(400, "Sold listings cannot be edited");
+    }
+
+    const nextCategoryId = updates.categoryId || updates.category;
+    let nextCategorySlug: string | undefined;
+    if (nextCategoryId) {
       const category = await Category.findOne({
-        _id: updates.categoryId,
+        _id: nextCategoryId,
         isActive: true,
       }).lean();
       if (!category) {
@@ -311,10 +437,12 @@ export const updateListingSeller = catchAsync(
           "Selected category does not exist or is inactive"
         );
       }
+      nextCategorySlug = category.slug || toSlug(category.name);
     }
 
     // Sellers cannot self-approve a pending or rejected listing
     if (
+      !isAdmin &&
       updates.status === "active" &&
       (listing.status === "pending" || listing.status === "rejected")
     ) {
@@ -332,11 +460,18 @@ export const updateListingSeller = catchAsync(
     }
     if (updates.images !== undefined) listing.images = updates.images;
     if (updates.price !== undefined) listing.price = updates.price;
-    if (updates.categoryId !== undefined) {
-      listing.categoryId = new Types.ObjectId(updates.categoryId);
+    if (nextCategoryId !== undefined) {
+      listing.categoryId = new Types.ObjectId(nextCategoryId);
+      listing.categorySlug = nextCategorySlug;
     }
     if (updates.condition !== undefined) listing.condition = updates.condition;
     if (updates.location !== undefined) listing.location = updates.location;
+    if (updates.specifications !== undefined) {
+      listing.specifications = new Map(Object.entries(updates.specifications));
+    }
+    if (updates.isNegotiable !== undefined) {
+      listing.isNegotiable = updates.isNegotiable;
+    }
     if (updates.status !== undefined) listing.status = updates.status;
 
     await listing.save();
@@ -353,13 +488,15 @@ export const updateListingSeller = catchAsync(
 
       if (wishlistedUsers.length > 0) {
         priceDropAlertCount = wishlistedUsers.length;
-        const savings = (previousPrice - updates.price).toFixed(2);
+        const savings = (previousPrice - updates.price).toLocaleString("en-BD");
 
         await createBulkNotifications(
           wishlistedUsers.map((u) => ({
             userId: u._id,
             type: "price_drop",
-            message: `Price drop on "${listing.title}": now $${updates.price!.toFixed(2)} (was $${previousPrice.toFixed(2)}, save $${savings})!`,
+            title: "Price Drop Alert",
+            href: `/listings/${listing._id}`,
+            message: `Price drop on "${listing.title}": now ৳${updates.price!.toLocaleString("en-BD")} (was ৳${previousPrice.toLocaleString("en-BD")}, save ৳${savings})!`,
           }))
         );
 
@@ -398,8 +535,25 @@ export const deleteListingSeller = catchAsync(
       throw new AppError(404, "Listing not found");
     }
 
-    if (listing.sellerId.toString() !== req.user!.id) {
-      throw new AppError(403, "You can only delete your own listings");
+    const isAdmin = req.user!.role === "admin";
+    const isOwner = listing.sellerId.toString() === req.user!.id;
+
+    if (!isAdmin) {
+      if (req.user!.role !== "seller" || req.user!.sellerStatus !== "approved") {
+        throw new AppError(
+          403,
+          req.user!.sellerStatus === "pending"
+            ? "Your seller account is pending admin approval."
+            : "Access denied. Approved seller account required."
+        );
+      }
+      if (!isOwner) {
+        throw new AppError(403, "You can only delete your own listings");
+      }
+    }
+
+    if (listing.status === "sold") {
+      throw new AppError(400, "Sold listings cannot be deleted");
     }
 
     // Soft-guard if confirmed/active orders exist
@@ -444,8 +598,12 @@ export const listListingsAdmin = catchAsync(
       ];
     }
 
-    if (category && Types.ObjectId.isValid(category)) {
-      filter.categoryId = new Types.ObjectId(category);
+    if (category) {
+      if (Types.ObjectId.isValid(category)) {
+        filter.categoryId = new Types.ObjectId(category);
+      } else {
+        filter.categorySlug = toSlug(category);
+      }
     }
 
     if (status) {
@@ -460,8 +618,8 @@ export const listListingsAdmin = catchAsync(
 
     const [listings, total] = await Promise.all([
       Listing.find(filter)
-        .populate("categoryId", "name")
-        .populate("sellerId", "name email businessName sellerStatus")
+        .populate("categoryId", "name slug image")
+        .populate("sellerId", "name email profileImage location isVerified businessName sellerStatus")
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -675,6 +833,74 @@ export const removeListingAdmin = catchAsync(
     sendResponse(res, 200, {
       message: "Listing removed by administrator successfully",
       data: { id },
+    });
+  }
+);
+
+export const moderateListingAdmin = catchAsync(
+  async (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const { status, isFeatured, adminNote } = req.body as {
+      status?: "approved" | "rejected" | "pending";
+      isFeatured?: boolean;
+      adminNote?: string;
+    };
+
+    const listing = await Listing.findById(id);
+    if (!listing) {
+      throw new AppError(404, "Listing not found");
+    }
+
+    if (status !== undefined) {
+      listing.status = status;
+      if (status !== "approved") {
+        listing.isFeatured = false;
+      }
+    }
+
+    if (isFeatured !== undefined) {
+      if (isFeatured && listing.status !== "approved" && listing.status !== "active") {
+        throw new AppError(400, "Only approved listings can be featured");
+      }
+      listing.isFeatured = isFeatured;
+    }
+
+    await listing.save();
+
+    if (status === "approved" || status === "rejected") {
+      const seller = await User.findById(listing.sellerId)
+        .select("name email")
+        .lean();
+
+      if (seller) {
+        await createNotification({
+          userId: listing.sellerId,
+          type: status === "approved" ? "listing_approved" : "listing_rejected",
+          title: status === "approved" ? "Listing Approved" : "Listing Rejected",
+          href:
+            status === "approved"
+              ? `/listings/${listing._id}`
+              : "/dashboard/seller/listings",
+          message:
+            status === "approved"
+              ? `Your listing "${listing.title}" has been approved and is now live on Bodlo.`
+              : `Your listing "${listing.title}" was rejected.${adminNote ? ` Reason: ${adminNote}` : ""}`,
+        });
+
+        await sendListingModerationEmail({
+          to: seller.email,
+          sellerName: seller.name,
+          listingTitle: listing.title,
+          listingId: listing._id.toString(),
+          action: status,
+          reason: adminNote,
+        });
+      }
+    }
+
+    sendResponse(res, 200, {
+      message: "Listing moderation updated successfully",
+      data: listing,
     });
   }
 );

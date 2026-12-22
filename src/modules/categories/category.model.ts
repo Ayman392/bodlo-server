@@ -2,6 +2,8 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
 
 export interface ICategory extends Document {
   name: string;
+  slug?: string;
+  icon?: string;
   description?: string;
   image?: string;
   isActive: boolean;
@@ -14,6 +16,18 @@ const categorySchema = new Schema<ICategory>(
       type: String,
       required: true,
       unique: true,
+      trim: true,
+    },
+    slug: {
+      type: String,
+      unique: true,
+      sparse: true,
+      lowercase: true,
+      trim: true,
+    },
+    icon: {
+      type: String,
+      default: "",
       trim: true,
     },
     description: {

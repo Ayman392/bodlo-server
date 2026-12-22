@@ -7,6 +7,14 @@ export const createCategorySchema = z.object({
     .trim()
     .min(2, "Category name must be at least 2 characters")
     .max(100),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Slug must be lowercase kebab-case")
+    .max(120)
+    .optional(),
+  icon: z.string().trim().max(100).optional(),
   description: z.string().trim().max(500).optional(),
   image: z
     .string()
