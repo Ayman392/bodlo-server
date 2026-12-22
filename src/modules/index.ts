@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { adminRoutes } from "./admin/admin.routes.js";
 import { analyticsRoutes } from "./analytics/analytics.routes.js";
 import { assistantRoutes } from "./assistant/assistant.routes.js";
 import { categoryRoutes } from "./categories/category.routes.js";
@@ -28,6 +29,7 @@ router.get("/health", (_req, res) => {
   });
 });
 
+router.use("/admin", adminRoutes);
 router.use("/users", userRoutes);
 router.use("/seller-applications", sellerApplicationRoutes);
 router.use("/categories", categoryRoutes);

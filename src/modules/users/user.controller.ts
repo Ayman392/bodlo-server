@@ -202,13 +202,13 @@ export const toggleBanUserAdmin = catchAsync(
     user.isBanned = nextBanState;
     await user.save();
 
-    await createNotification({
+    void createNotification({
       userId: user._id,
       type: nextBanState ? "account_banned" : "account_unbanned",
       message: nextBanState
         ? "Your Bodlo account has been suspended by an administrator."
         : "Your Bodlo account suspension has been lifted.",
-    });
+    }).catch((err) => console.error("[User ban notification]", err));
 
     sendResponse(res, 200, {
       message: nextBanState
@@ -245,23 +245,24 @@ export const promoteUserToSellerAdmin = catchAsync(
 
     await user.save();
 
-    await createNotification({
-      userId: user._id,
-      type: "seller_promoted",
-      message:
-        "You have been promoted to an approved seller on Bodlo! You can now publish listings.",
-    });
-
-    await sendBodloEmail({
-      to: user.email,
-      subject: "You are now an Approved Seller on Bodlo!",
-      title: "Seller Account Activated",
-      bodyHtml: `
+    void Promise.allSettled([
+      createNotification({
+        userId: user._id,
+        type: "seller_promoted",
+        message:
+          "You have been promoted to an approved seller on Bodlo! You can now publish listings.",
+      }),
+      sendBodloEmail({
+        to: user.email,
+        subject: "You are now an Approved Seller on Bodlo!",
+        title: "Seller Account Activated",
+        bodyHtml: `
         <p>Hi ${user.name},</p>
         <p>An administrator has promoted your account to an <strong>Approved Seller</strong> on Bodlo.</p>
         <p>You can now create listings and start selling pre-owned goods to the community.</p>
       `,
-    });
+      }),
+    ]).catch((err) => console.error("[User promote side-effect]", err));
 
     sendResponse(res, 200, {
       message: "User promoted to approved seller successfully",
