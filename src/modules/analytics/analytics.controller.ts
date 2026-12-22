@@ -4,9 +4,18 @@ import { catchAsync } from "../../utils/catchAsync.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { Listing } from "../listings/listing.model.js";
 import { Order } from "../orders/order.model.js";
+import { Payment } from "../payments/payment.model.js";
 import { Review } from "../reviews/review.model.js";
 import { SellerApplication } from "../sellerApplications/sellerApplication.model.js";
 import { User } from "../users/user.model.js";
+
+function getSixMonthsAgoDate(): Date {
+  const date = new Date();
+  date.setUTCDate(1);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCMonth(date.getUTCMonth() - 5);
+  return date;
+}
 
 function formatPeriodExpression(yearField: string, monthField: string) {
   return {
@@ -217,12 +226,17 @@ export const getUserAnalytics = catchAsync(
 export const getSellerAnalytics = catchAsync(
   async (req: Request, res: Response) => {
     const sellerId = new Types.ObjectId(req.user!.id);
+    const sixMonthsAgo = getSixMonthsAgoDate();
 
     const [
       listingsByStatusAgg,
       salesStatsAgg,
       monthlyRevenueTrend,
       ratingStatsAgg,
+      paymentRevenueAgg,
+      monthlyRevenue,
+      orderStatusBreakdown,
+      topListings,
     ] = await Promise.all([
       Listing.aggregate([
         { $match: { sellerId } },
@@ -341,6 +355,73 @@ export const getSellerAnalytics = catchAsync(
           },
         },
       ]),
+
+      Payment.aggregate([
+        { $match: { status: { $in: ["succeeded", "paid"] } } },
+        {
+          $lookup: {
+            from: "orders",
+            localField: "orderId",
+            foreignField: "_id",
+            as: "order",
+          },
+        },
+        { $unwind: { path: "$order", preserveNullAndEmptyArrays: true } },
+        {
+          $match: {
+            $or: [{ sellerId }, { "order.sellerId": sellerId }],
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            totalRevenue: { $sum: "$amount" },
+          },
+        },
+        { $project: { _id: 0, totalRevenue: { $round: ["$totalRevenue", 2] } } },
+      ]),
+
+      Order.aggregate([
+        {
+          $match: {
+            sellerId,
+            paymentStatus: "paid",
+            createdAt: { $gte: sixMonthsAgo },
+          },
+        },
+        {
+          $group: {
+            _id: {
+              year: { $year: "$createdAt" },
+              month: { $month: "$createdAt" },
+            },
+            revenue: { $sum: "$amount" },
+            orders: { $sum: 1 },
+          },
+        },
+        { $sort: { "_id.year": 1, "_id.month": 1 } },
+        {
+          $project: {
+            _id: 0,
+            period: formatPeriodExpression("$_id.year", "$_id.month"),
+            revenue: { $round: ["$revenue", 2] },
+            orders: 1,
+          },
+        },
+      ]),
+
+      Order.aggregate([
+        { $match: { sellerId } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $project: { _id: 0, status: "$_id", count: 1 } },
+        { $sort: { count: -1 } },
+      ]),
+
+      Listing.find({ sellerId })
+        .select("_id title price views status isFeatured images createdAt")
+        .sort({ views: -1 })
+        .limit(5)
+        .lean(),
     ]);
 
     const totalListings = listingsByStatusAgg.reduce(
@@ -366,15 +447,33 @@ export const getSellerAnalytics = catchAsync(
       totalReviews: 0,
     };
 
+    const countByListingStatus = (st: string) =>
+      (listingsByStatusAgg.find((i) => i.status === st)?.count as number | undefined) ?? 0;
+
+    const overview = {
+      totalRevenue: paymentRevenueAgg[0]?.totalRevenue ?? salesStats.salesRevenue,
+      totalOrders: salesStats.ordersReceived,
+      deliveredOrders: salesStats.deliveredOrders,
+      activeListings: countByListingStatus("approved") + countByListingStatus("active"),
+      soldListings: countByListingStatus("sold"),
+      pendingListings: countByListingStatus("pending"),
+      averageRating: ratingStats.averageRating,
+      totalReviews: ratingStats.totalReviews,
+    };
+
     sendResponse(res, 200, {
       message: "Seller dashboard analytics fetched successfully",
       data: {
+        overview,
         totalListings,
         totalViews,
         listingsByStatus: listingsByStatusAgg,
         ...salesStats,
         ...ratingStats,
         monthlyRevenueTrend,
+        monthlyRevenue,
+        orderStatusBreakdown,
+        topListings,
       },
     });
   }
@@ -386,6 +485,8 @@ export const getSellerAnalytics = catchAsync(
  */
 export const getAdminAnalytics = catchAsync(
   async (_req: Request, res: Response) => {
+    const sixMonthsAgo = getSixMonthsAgoDate();
+
     const [
       usersByRoleAgg,
       sellersByStatusAgg,
@@ -396,6 +497,10 @@ export const getAdminAnalytics = catchAsync(
       popularCategories,
       sellerApplicationsByStatusAgg,
       sellerApplicationApprovalTrends,
+      gmvAgg,
+      monthlyRevenue,
+      orderStatusBreakdown,
+      topSellers,
     ] = await Promise.all([
       User.aggregate([
         {
@@ -623,6 +728,95 @@ export const getAdminAnalytics = catchAsync(
           },
         },
       ]),
+
+      Payment.aggregate([
+        { $match: { status: { $in: ["succeeded", "paid"] } } },
+        { $group: { _id: null, totalGMV: { $sum: "$amount" } } },
+        { $project: { _id: 0, totalGMV: { $round: ["$totalGMV", 2] } } },
+      ]),
+
+      Payment.aggregate([
+        {
+          $match: {
+            status: { $in: ["succeeded", "paid"] },
+            createdAt: { $gte: sixMonthsAgo },
+          },
+        },
+        {
+          $group: {
+            _id: {
+              year: { $year: "$createdAt" },
+              month: { $month: "$createdAt" },
+            },
+            revenue: { $sum: "$amount" },
+            orders: { $sum: 1 },
+          },
+        },
+        { $sort: { "_id.year": 1, "_id.month": 1 } },
+        {
+          $project: {
+            _id: 0,
+            period: formatPeriodExpression("$_id.year", "$_id.month"),
+            revenue: { $round: ["$revenue", 2] },
+            orders: 1,
+          },
+        },
+      ]),
+
+      Order.aggregate([
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $project: { _id: 0, status: "$_id", count: 1 } },
+        { $sort: { count: -1 } },
+      ]),
+
+      Payment.aggregate([
+        { $match: { status: { $in: ["succeeded", "paid"] } } },
+        {
+          $lookup: {
+            from: "orders",
+            localField: "orderId",
+            foreignField: "_id",
+            as: "order",
+          },
+        },
+        { $unwind: { path: "$order", preserveNullAndEmptyArrays: true } },
+        {
+          $addFields: {
+            resolvedSellerId: { $ifNull: ["$sellerId", "$order.sellerId"] },
+          },
+        },
+        { $match: { resolvedSellerId: { $ne: null } } },
+        {
+          $group: {
+            _id: "$resolvedSellerId",
+            totalSales: { $sum: "$amount" },
+            orderCount: { $sum: 1 },
+          },
+        },
+        { $sort: { totalSales: -1 } },
+        { $limit: 5 },
+        {
+          $lookup: {
+            from: "users",
+            localField: "_id",
+            foreignField: "_id",
+            as: "seller",
+          },
+        },
+        { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            _id: 0,
+            sellerId: "$_id",
+            name: "$seller.name",
+            email: "$seller.email",
+            location: "$seller.location",
+            businessName: "$seller.businessName",
+            totalSales: { $round: ["$totalSales", 2] },
+            orderCount: 1,
+          },
+        },
+      ]),
     ]);
 
     const totalUsers = usersByRoleAgg.reduce(
@@ -630,10 +824,16 @@ export const getAdminAnalytics = catchAsync(
       0
     );
 
+    const totalSellers =
+      (usersByRoleAgg.find((r) => r.role === "seller")?.count as number | undefined) ?? 0;
+
     const totalListings = listingsByStatusAgg.reduce(
       (sum, item) => sum + (item.count as number),
       0
     );
+
+    const countListing = (st: string) =>
+      (listingsByStatusAgg.find((i) => i.status === st)?.count as number | undefined) ?? 0;
 
     const pendingSellerApplicationsCount =
       (sellerApplicationsByStatusAgg.find((s) => s.status === "pending")
@@ -646,9 +846,22 @@ export const getAdminAnalytics = catchAsync(
       refundedOrders: 0,
     };
 
+    const overview = {
+      totalGMV: gmvAgg[0]?.totalGMV ?? ordersSummary.totalRevenue,
+      totalUsers,
+      totalSellers,
+      pendingSellerApplications: pendingSellerApplicationsCount,
+      totalListings,
+      pendingListings: countListing("pending"),
+      approvedListings: countListing("approved") + countListing("active"),
+      soldListings: countListing("sold"),
+      totalOrders: ordersSummary.totalOrders,
+    };
+
     sendResponse(res, 200, {
       message: "Admin dashboard analytics fetched successfully",
       data: {
+        overview,
         totalUsers,
         usersByRole: usersByRoleAgg,
         sellersByStatus: sellersByStatusAgg,
@@ -657,7 +870,11 @@ export const getAdminAnalytics = catchAsync(
         ...ordersSummary,
         monthlyListingTrends,
         monthlyOrderTrends,
+        monthlyRevenue,
         popularCategories,
+        categoryDistribution: popularCategories,
+        orderStatusBreakdown,
+        topSellers,
         sellerApplications: {
           pendingCount: pendingSellerApplicationsCount,
           byStatus: sellerApplicationsByStatusAgg,

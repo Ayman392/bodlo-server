@@ -1,6 +1,10 @@
 import type { Request, Response } from "express";
 import { Types } from "mongoose";
-import { getChatChannelName, getPusherClient } from "../../config/pusher.js";
+import { getChatChannelName } from "../../config/pusher.js";
+import {
+  buildConversationId,
+  triggerPusherEvent,
+} from "../../services/pusher.service.js";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
 import { createNotification } from "../../utils/notification.js";
@@ -60,8 +64,8 @@ export const getChatHistory = catchAsync(
 
     const [messages, total] = await Promise.all([
       Message.find(filter)
-        .populate("senderId", "name profileImage businessName")
-        .populate("receiverId", "name profileImage businessName")
+        .populate("senderId", "name profileImage businessName isVerified")
+        .populate("receiverId", "name profileImage businessName isVerified")
         .sort({ createdAt: 1 })
         .skip(skip)
         .limit(limit)
@@ -74,11 +78,17 @@ export const getChatHistory = catchAsync(
       currentUserId,
       otherUserId
     );
+    const conversationId = buildConversationId(
+      currentUserId,
+      otherUserId,
+      listingId
+    );
 
     sendResponse(res, 200, {
       message: "Chat history fetched successfully",
       meta: {
         channelName,
+        conversationId,
         total,
         totalPages: Math.ceil(total / limit),
         currentPage: page,
@@ -87,8 +97,82 @@ export const getChatHistory = catchAsync(
       data: {
         listing,
         channelName,
+        conversationId,
         messages,
       },
+    });
+  }
+);
+
+export const getConversationMessages = catchAsync(
+  async (req: Request, res: Response) => {
+    const conversationId = String(req.params.conversationId);
+    const parts = conversationId.split("_");
+
+    if (parts.length !== 3) {
+      throw new AppError(400, "Invalid conversationId format");
+    }
+
+    const [userA, userB, listingId] = parts;
+    if (
+      !Types.ObjectId.isValid(userA) ||
+      !Types.ObjectId.isValid(userB) ||
+      !Types.ObjectId.isValid(listingId)
+    ) {
+      throw new AppError(400, "Invalid conversationId identifiers");
+    }
+
+    const currentUserId = req.user!.id;
+    const isParticipant =
+      req.user!.role === "admin" ||
+      currentUserId === userA ||
+      currentUserId === userB;
+
+    if (!isParticipant) {
+      throw new AppError(
+        403,
+        "You are not authorized to access this conversation"
+      );
+    }
+
+    const pairFilter = {
+      $or: [
+        { conversationId },
+        {
+          listingId: new Types.ObjectId(listingId),
+          $or: [
+            {
+              senderId: new Types.ObjectId(userA),
+              receiverId: new Types.ObjectId(userB),
+            },
+            {
+              senderId: new Types.ObjectId(userB),
+              receiverId: new Types.ObjectId(userA),
+            },
+          ],
+        },
+      ],
+    };
+
+    // Mark unread incoming messages as read
+    await Message.updateMany(
+      {
+        ...pairFilter,
+        receiverId: new Types.ObjectId(currentUserId),
+        readAt: null,
+      },
+      { $set: { readAt: new Date() } }
+    );
+
+    const messages = await Message.find(pairFilter)
+      .populate("senderId", "name profileImage businessName isVerified")
+      .populate("receiverId", "name profileImage businessName isVerified")
+      .sort({ createdAt: 1 })
+      .lean();
+
+    sendResponse(res, 200, {
+      message: "Conversation messages fetched successfully",
+      data: messages,
     });
   }
 );
@@ -113,25 +197,74 @@ export const getMyConversations = catchAsync(
               "$senderId",
             ],
           },
+          computedConvId: {
+            $ifNull: [
+              "$conversationId",
+              {
+                $concat: [
+                  {
+                    $cond: [
+                      {
+                        $lt: [
+                          { $toString: "$senderId" },
+                          { $toString: "$receiverId" },
+                        ],
+                      },
+                      { $toString: "$senderId" },
+                      { $toString: "$receiverId" },
+                    ],
+                  },
+                  "_",
+                  {
+                    $cond: [
+                      {
+                        $lt: [
+                          { $toString: "$senderId" },
+                          { $toString: "$receiverId" },
+                        ],
+                      },
+                      { $toString: "$receiverId" },
+                      { $toString: "$senderId" },
+                    ],
+                  },
+                  "_",
+                  { $toString: "$listingId" },
+                ],
+              },
+            ],
+          },
         },
       },
       {
         $group: {
-          _id: {
-            listingId: "$listingId",
-            otherUserId: "$otherUserId",
-          },
+          _id: "$computedConvId",
+          listingId: { $first: "$listingId" },
+          otherUserId: { $first: "$otherUserId" },
           lastMessage: { $first: "$text" },
           lastMessageAt: { $first: "$createdAt" },
           lastSenderId: { $first: "$senderId" },
           messageCount: { $sum: 1 },
+          unreadCount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ["$receiverId", userObjectId] },
+                    { $eq: [{ $ifNull: ["$readAt", null] }, null] },
+                  ],
+                },
+                1,
+                0,
+              ],
+            },
+          },
         },
       },
       { $sort: { lastMessageAt: -1 } },
       {
         $lookup: {
           from: "listings",
-          localField: "_id.listingId",
+          localField: "listingId",
           foreignField: "_id",
           as: "listing",
         },
@@ -140,7 +273,7 @@ export const getMyConversations = catchAsync(
       {
         $lookup: {
           from: "users",
-          localField: "_id.otherUserId",
+          localField: "otherUserId",
           foreignField: "_id",
           as: "otherUser",
         },
@@ -149,12 +282,14 @@ export const getMyConversations = catchAsync(
       {
         $project: {
           _id: 0,
-          listingId: "$_id.listingId",
-          otherUserId: "$_id.otherUserId",
+          conversationId: "$_id",
+          listingId: 1,
+          otherUserId: 1,
           lastMessage: 1,
           lastMessageAt: 1,
           lastSenderId: 1,
           messageCount: 1,
+          unreadCount: 1,
           listing: {
             _id: "$listing._id",
             title: "$listing.title",
@@ -166,6 +301,7 @@ export const getMyConversations = catchAsync(
             _id: "$otherUser._id",
             name: "$otherUser.name",
             profileImage: "$otherUser.profileImage",
+            isVerified: "$otherUser.isVerified",
             businessName: "$otherUser.businessName",
           },
         },
@@ -224,45 +360,52 @@ export const sendMessage = catchAsync(async (req: Request, res: Response) => {
     );
   }
 
+  const conversationId = buildConversationId(senderId, receiverId, listingId);
+
   const messageDoc = await Message.create({
+    conversationId,
     listingId,
     senderId,
     receiverId,
     text,
+    readAt: null,
   });
 
   const populatedMessage = await Message.findById(messageDoc._id)
-    .populate("senderId", "name profileImage businessName")
-    .populate("receiverId", "name profileImage businessName")
+    .populate("senderId", "name profileImage businessName isVerified")
+    .populate("receiverId", "name profileImage businessName isVerified")
     .lean();
 
-  const channelName = getChatChannelName(listingId, senderId, receiverId);
+  const legacyChannelName = getChatChannelName(listingId, senderId, receiverId);
 
-  const pusher = getPusherClient();
-  if (pusher) {
-    try {
-      await pusher.trigger(channelName, "new-message", {
-        message: populatedMessage,
-        channelName,
-      });
-    } catch (error) {
-      console.error("[Bodlo Chat] Pusher trigger failed:", error);
-    }
-  } else {
-    console.warn(
-      `[Bodlo Chat] Pusher credentials not configured; skipped realtime broadcast on ${channelName}`
-    );
-  }
+  await Promise.all([
+    triggerPusherEvent(`chat-${conversationId}`, "new-message", {
+      message: populatedMessage,
+      conversationId,
+    }),
+    triggerPusherEvent(legacyChannelName, "new-message", {
+      message: populatedMessage,
+      channelName: legacyChannelName,
+    }),
+    triggerPusherEvent(`user-${receiverId}`, "notification", {
+      title: "New Message",
+      description: `${req.user!.name} sent you a message about "${listing.title}"`,
+      href: "/dashboard/messages",
+      conversationId,
+    }),
+  ]);
 
   await createNotification({
     userId: receiverId,
     type: "new_message",
+    title: "New Message",
+    href: "/dashboard/messages",
     message: `${req.user!.name} sent you a message about "${listing.title}"`,
   });
 
   sendResponse(res, 201, {
     message: "Message sent successfully",
-    meta: { channelName },
+    meta: { channelName: legacyChannelName, conversationId },
     data: populatedMessage,
   });
 });

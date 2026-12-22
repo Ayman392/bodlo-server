@@ -29,8 +29,10 @@ export const getMyNotifications = catchAsync(
       Notification.countDocuments({ userId, isRead: false }),
     ]);
 
-    sendResponse(res, 200, {
+    res.status(200).json({
+      success: true,
       message: "Notifications fetched successfully",
+      unreadCount,
       meta: {
         total,
         totalPages: Math.ceil(total / limit),

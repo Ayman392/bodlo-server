@@ -4,6 +4,10 @@ import { Types } from "mongoose";
 import Stripe from "stripe";
 import { env } from "../../config/env.js";
 import {
+  sendNewSaleEmail,
+  sendOrderConfirmationEmail,
+} from "../../services/email.service.js";
+import {
   initSSLCommerzSession,
   validateSSLCommerzPayment,
 } from "../../services/sslcommerz.service.js";
@@ -503,15 +507,19 @@ export async function finalizeVerifiedPayment(tranId: string, valId: string) {
     ]);
 
     if (buyer && seller) {
-      await sendOrderPaymentConfirmationEmails({
-        buyer: { name: buyer.name, email: buyer.email },
-        seller: { name: seller.name, email: seller.email },
-        orderId: order._id.toString(),
-        listingTitle,
-        amount: payment.amount,
-        transactionId: payment.transactionId,
-        shippingAddress: order.shippingAddress,
-      }).catch(() => undefined);
+      await Promise.all([
+        sendOrderConfirmationEmail(buyer.email, buyer.name, {
+          receiptNumber: payment.receiptNumber || payment.transactionId,
+          listingTitle,
+          amount: payment.amount,
+          transactionId: payment.transactionId,
+        }),
+        sendNewSaleEmail(seller.email, seller.name, {
+          listingTitle,
+          amount: payment.amount,
+          buyerName: buyer.name,
+        }),
+      ]);
     }
   }
 

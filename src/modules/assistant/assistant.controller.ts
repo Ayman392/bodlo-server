@@ -3,11 +3,11 @@ import type { Request, Response } from "express";
 import { env } from "../../config/env.js";
 import { catchAsync } from "../../utils/catchAsync.js";
 import { escapeRegex } from "../../utils/regex.js";
-import { sendResponse } from "../../utils/sendResponse.js";
 import { Category } from "../categories/category.model.js";
 import { Listing } from "../listings/listing.model.js";
 
 interface GroundedListing {
+  _id: string;
   id: string;
   title: string;
   description: string;
@@ -15,6 +15,7 @@ interface GroundedListing {
   condition: string;
   location: string;
   category: string;
+  categorySlug: string;
   image: string;
   isFeatured: boolean;
   views: number;
@@ -27,9 +28,23 @@ interface AssistantModelOutput {
 }
 
 const DEFAULT_SUGGESTED_PROMPTS = [
-  "Show me affordable electronics under $300",
+  "Show me laptops under ৳60,000 in Dhaka",
   "How do I become an approved seller on Bodlo?",
-  "How do payments and buyer protection work?",
+  "How do SSLCommerz payments and reviews work?",
+];
+
+const BANGLADESH_LOCATIONS = [
+  "mirpur",
+  "dhanmondi",
+  "uttara",
+  "banani",
+  "gulshan",
+  "chattogram",
+  "chittagong",
+  "sylhet",
+  "rajshahi",
+  "khulna",
+  "dhaka",
 ];
 
 let genAiClient: GoogleGenAI | null = null;
@@ -40,6 +55,35 @@ function getGenAI(): GoogleGenAI | null {
     genAiClient = new GoogleGenAI({ apiKey: env.gemini.apiKey });
   }
   return genAiClient;
+}
+
+function extractBudgetMax(message: string): number | null {
+  const lower = message.toLowerCase().replace(/,/g, "");
+  const patterns = [
+    /(?:under|below|max|within|less than|upto|up to|budget)\s*(?:৳|bdt|tk\.?)?\s*(\d+(?:\.\d+)?)\s*(k)?/i,
+    /(?:৳|bdt|tk\.?)\s*(\d+(?:\.\d+)?)\s*(k)?/i,
+  ];
+
+  for (const pattern of patterns) {
+    const match = lower.match(pattern);
+    if (match?.[1]) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value) && value > 0) {
+        return match[2] === "k" ? value * 1000 : value;
+      }
+    }
+  }
+  return null;
+}
+
+function extractLocationHint(message: string): string | null {
+  const lower = message.toLowerCase();
+  for (const loc of BANGLADESH_LOCATIONS) {
+    if (lower.includes(loc)) {
+      return loc === "chittagong" ? "chattogram" : loc;
+    }
+  }
+  return null;
 }
 
 function extractSearchTokens(message: string): string[] {
@@ -63,7 +107,9 @@ function extractSearchTokens(message: string): string[] {
     "over",
     "below",
     "above",
+    "within",
     "price",
+    "budget",
     "item",
     "items",
     "bodlo",
@@ -72,142 +118,167 @@ function extractSearchTokens(message: string): string[] {
     "you",
     "are",
     "any",
+    "bdt",
+    "taka",
   ]);
 
   return message
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/\s+/)
-    .filter((token) => token.length >= 3 && !stopWords.has(token))
+    .filter((token) => token.length >= 3 && !stopWords.has(token) && !/^\d+k?$/.test(token))
     .slice(0, 6);
 }
 
 async function fetchGroundedMarketplaceContext(userMessage: string): Promise<{
-  categories: Array<{ id: string; name: string; description: string }>;
+  categories: Array<{ id: string; name: string; slug: string; description: string }>;
   listings: GroundedListing[];
-  keywordMatches: GroundedListing[];
+  strictMatches: GroundedListing[];
+  budgetMax: number | null;
+  locationHint: string | null;
 }> {
-  const [rawCategories, recentApproved] = await Promise.all([
+  const budgetMax = extractBudgetMax(userMessage);
+  const locationHint = extractLocationHint(userMessage);
+  const tokens = extractSearchTokens(userMessage);
+
+  const [rawCategories, fallbackRaw] = await Promise.all([
     Category.find({ isActive: true })
-      .select("_id name description")
+      .select("_id name slug description")
       .sort({ name: 1 })
       .lean(),
     Listing.find({ status: { $in: ["approved", "active"] } })
       .select(
-        "_id title description price condition location images categoryId isFeatured views"
+        "_id title description price condition location images categoryId categorySlug isFeatured views"
       )
-      .populate("categoryId", "name")
-      .sort({ isFeatured: -1, views: -1, createdAt: -1 })
-      .limit(35)
+      .populate("categoryId", "name slug")
+      .sort({ createdAt: -1 })
+      .limit(8)
       .lean(),
   ]);
 
-  const tokens = extractSearchTokens(userMessage);
-  let keywordRaw: typeof recentApproved = [];
+  const matchedCategorySlugs = rawCategories
+    .filter((c) => {
+      const lowerMsg = userMessage.toLowerCase();
+      return (
+        lowerMsg.includes(c.name.toLowerCase()) ||
+        (c.slug && lowerMsg.includes(c.slug.replace(/-/g, " ")))
+      );
+    })
+    .map((c) => c._id);
 
-  if (tokens.length > 0) {
+  const strictFilter: Record<string, unknown> = {
+    status: { $in: ["approved", "active"] },
+  };
+  const andConditions: Array<Record<string, unknown>> = [];
+
+  if (budgetMax !== null) {
+    andConditions.push({ price: { $lte: budgetMax } });
+  }
+  if (locationHint) {
+    andConditions.push({ location: new RegExp(escapeRegex(locationHint), "i") });
+  }
+  if (matchedCategorySlugs.length > 0) {
+    andConditions.push({ categoryId: { $in: matchedCategorySlugs } });
+  } else if (tokens.length > 0) {
     const orClauses = tokens.flatMap((token) => {
       const regex = new RegExp(escapeRegex(token), "i");
       return [{ title: regex }, { description: regex }, { location: regex }];
     });
+    andConditions.push({ $or: orClauses });
+  }
 
-    keywordRaw = await Listing.find({
-      status: { $in: ["approved", "active"] },
-      $or: orClauses,
-    })
+  let strictRaw: typeof fallbackRaw = [];
+  if (andConditions.length > 0) {
+    strictFilter.$and = andConditions;
+    strictRaw = await Listing.find(strictFilter)
       .select(
-        "_id title description price condition location images categoryId isFeatured views"
+        "_id title description price condition location images categoryId categorySlug isFeatured views"
       )
-      .populate("categoryId", "name")
+      .populate("categoryId", "name slug")
       .sort({ isFeatured: -1, price: 1 })
-      .limit(15)
+      .limit(10)
       .lean();
   }
 
-  const mapListing = (doc: (typeof recentApproved)[number]): GroundedListing => {
-    const cat = doc.categoryId as unknown as { name?: string } | null;
+  const mapListing = (doc: (typeof fallbackRaw)[number]): GroundedListing => {
+    const cat = doc.categoryId as unknown as { name?: string; slug?: string } | null;
+    const id = doc._id.toString();
     return {
-      id: doc._id.toString(),
+      _id: id,
+      id,
       title: doc.title,
-      description: doc.description.slice(0, 260),
+      description: doc.description.slice(0, 220),
       price: doc.price,
       condition: doc.condition,
       location: doc.location,
       category: cat?.name ?? "General",
+      categorySlug: doc.categorySlug ?? cat?.slug ?? "",
       image: doc.images?.[0] ?? "",
       isFeatured: Boolean(doc.isFeatured),
       views: doc.views ?? 0,
     };
   };
 
+  const strictMatches = strictRaw.map(mapListing);
+  const poolSource = strictMatches.length > 0 ? strictMatches : fallbackRaw.map(mapListing);
+
   const mergedMap = new Map<string, GroundedListing>();
-  const keywordMatches = keywordRaw.map(mapListing);
-
-  for (const item of keywordMatches) {
-    mergedMap.set(item.id, item);
+  for (const item of poolSource) mergedMap.set(item.id, item);
+  for (const item of fallbackRaw.map(mapListing)) {
+    if (!mergedMap.has(item.id)) mergedMap.set(item.id, item);
   }
-  for (const raw of recentApproved) {
-    const item = mapListing(raw);
-    if (!mergedMap.has(item.id)) {
-      mergedMap.set(item.id, item);
-    }
-  }
-
-  const categories = rawCategories.map((c) => ({
-    id: c._id.toString(),
-    name: c.name,
-    description: c.description ?? "",
-  }));
 
   return {
-    categories,
-    listings: Array.from(mergedMap.values()).slice(0, 40),
-    keywordMatches: keywordMatches.slice(0, 5),
+    categories: rawCategories.map((c) => ({
+      id: c._id.toString(),
+      name: c.name,
+      slug: c.slug ?? "",
+      description: c.description ?? "",
+    })),
+    listings: Array.from(mergedMap.values()).slice(0, 12),
+    strictMatches: strictMatches.slice(0, 5),
+    budgetMax,
+    locationHint,
   };
 }
 
 function buildSystemInstruction(
-  categories: Array<{ id: string; name: string; description: string }>,
+  categories: Array<{ name: string; slug: string; description: string }>,
   listings: GroundedListing[]
 ): string {
   const catalogJson = JSON.stringify(
     listings.map((l) => ({
-      id: l.id,
+      _id: l._id,
       title: l.title,
-      price: l.price,
+      priceBDT: l.price,
       condition: l.condition,
       location: l.location,
       category: l.category,
-      isFeatured: l.isFeatured,
+      categorySlug: l.categorySlug,
       summary: l.description,
     }))
   );
 
-  const categoriesJson = JSON.stringify(
-    categories.map((c) => ({ name: c.name, description: c.description }))
-  );
-
   return [
-    "You are Bodlo Assistant, the helpful, concise AI shopping assistant for Bodlo — a community buy-and-sell marketplace for pre-owned goods.",
+    "You are Bodlo AI, a helpful, concise shopping assistant for Bodlo — a Bangladeshi community marketplace for verified pre-owned goods.",
     "",
     "STRICT GROUNDING RULES:",
-    "1. You MUST ONLY recommend listings that exist in the LIVE_APPROVED_LISTINGS catalog below.",
-    "2. ALWAYS cite exact listing titles, exact prices (in USD), exact locations, and exact listing IDs from LIVE_APPROVED_LISTINGS.",
-    "3. NEVER invent, guess, or fabricate any listing, price, discount, seller contact info, or stock availability.",
-    "4. If no listing in LIVE_APPROVED_LISTINGS matches the user's request, state honestly that no exact match is currently available on Bodlo and optionally suggest the closest available items or categories.",
-    "5. Only include IDs from LIVE_APPROVED_LISTINGS in `recommendedListingIds` (at most 5 IDs).",
+    "1. Format ALL prices in Bangladeshi Taka (৳), e.g., ৳48,000.",
+    "2. ONLY recommend listings from LIVE_APPROVED_LISTINGS below. NEVER invent, guess, or hallucinate items, prices, or availability.",
+    "3. Briefly explain why each recommended item fits the buyer's budget, location, or needs.",
+    "4. Only include exact `_id` values from LIVE_APPROVED_LISTINGS in `recommendedListingIds` (max 5).",
+    "5. If no listing strictly matches, honestly say so and suggest the closest alternatives from LIVE_APPROVED_LISTINGS.",
     "",
-    "BODLO MARKETPLACE FAQ KNOWLEDGE:",
-    "- Buying: Browse/filter approved listings, add items to your Wishlist (you automatically receive email & in-app price-drop alerts when a seller lowers the price), place an order with your shipping address, pay securely via Stripe Checkout, and confirm delivery once received.",
-    "- Selling: Submit a 'Become a Seller' application with your business name, description, and NID/verification document. Once an admin approves your seller account, you can publish listings (new listings start as pending until admin approval) and mark paid orders as shipped.",
-    "- Payments & Safety: All payments are processed and verified server-side with Stripe Checkout. Once verified, the order is confirmed, the item is marked sold, and both buyer and seller receive confirmation emails. Cancellations and refunds are handled by Bodlo admins.",
-    "- Reviews: Verified buyers can submit a 1-to-5 star review only after their order status is marked 'delivered' (one review per order).",
-    "- Messaging: Buyers and sellers can message each other in real time directly from any listing page.",
+    "BODLO FAQ:",
+    "- Payments: Server-verified SSLCommerz Sandbox checkout in BDT (bKash, Nagad, cards) with downloadable receipts.",
+    "- Sellers: Apply with NID/business info; admins review and approve before sellers can list items.",
+    "- Reviews: Only buyers with paid and delivered orders can leave a verified 1-5 star review.",
+    "- Chat: Real-time buyer-seller messaging powered by Pusher.",
     "",
-    `ACTIVE_CATEGORIES: ${categoriesJson}`,
+    `CATEGORIES: ${JSON.stringify(categories.map((c) => c.name))}`,
     `LIVE_APPROVED_LISTINGS: ${catalogJson}`,
     "",
-    "Respond strictly as JSON with keys: `reply` (friendly markdown/plain-text response), `recommendedListingIds` (array of exact listing ID strings from LIVE_APPROVED_LISTINGS), and `suggestedPrompts` (2-3 short follow-up questions).",
+    "Return JSON strictly with: `reply` (string), `recommendedListingIds` (string[]), `suggestedPrompts` (string[] of 2-3 short follow-ups).",
   ].join("\n");
 }
 
@@ -215,25 +286,37 @@ export const chatWithBodloAssistant = catchAsync(
   async (req: Request, res: Response) => {
     const { message, history } = req.body as {
       message: string;
-      history: Array<{ role: "user" | "assistant" | "model"; content: string }>;
+      history: Array<{
+        role: "user" | "assistant" | "model";
+        content?: string;
+        text?: string;
+      }>;
     };
 
-    const { categories, listings, keywordMatches } =
+    const { categories, listings, strictMatches } =
       await fetchGroundedMarketplaceContext(message);
 
     const listingById = new Map(listings.map((item) => [item.id, item]));
+    const fallbackRecommendations = (
+      strictMatches.length > 0 ? strictMatches : listings
+    ).slice(0, 5);
     const ai = getGenAI();
 
     if (!ai) {
-      sendResponse(res, 503, {
+      res.status(503).json({
         success: false,
-        message: "Bodlo Assistant AI service is currently unavailable",
+        message: "Bodlo AI service is currently unavailable",
+        reply:
+          fallbackRecommendations.length > 0
+            ? `Bodlo AI is temporarily offline, but here are ${fallbackRecommendations.length} live listing(s) on Bodlo in Bangladeshi Taka (৳).`
+            : "Bodlo AI is temporarily unavailable because GEMINI_API_KEY is not configured.",
+        recommendedListings: fallbackRecommendations,
         data: {
           reply:
-            keywordMatches.length > 0
-              ? `Our AI assistant is temporarily offline, but I found ${keywordMatches.length} live listing(s) on Bodlo matching your message.`
-              : "Bodlo Assistant is temporarily unavailable because the AI service is not configured. You can still browse and filter live listings directly on the marketplace.",
-          recommendedListings: keywordMatches,
+            fallbackRecommendations.length > 0
+              ? `Bodlo AI is temporarily offline, but here are ${fallbackRecommendations.length} live listing(s) on Bodlo in Bangladeshi Taka (৳).`
+              : "Bodlo AI is temporarily unavailable because GEMINI_API_KEY is not configured.",
+          recommendedListings: fallbackRecommendations,
           suggestedPrompts: DEFAULT_SUGGESTED_PROMPTS,
           degraded: true,
         },
@@ -242,11 +325,10 @@ export const chatWithBodloAssistant = catchAsync(
     }
 
     const systemInstruction = buildSystemInstruction(categories, listings);
-
     const contents = [
       ...history.map((turn) => ({
         role: turn.role === "user" ? "user" : "model",
-        parts: [{ text: turn.content }],
+        parts: [{ text: turn.text ?? turn.content ?? "" }],
       })),
       {
         role: "user",
@@ -314,7 +396,6 @@ export const chatWithBodloAssistant = catchAsync(
         }
       }
 
-      // Strictly ground recommended listings against verified live DB documents
       const recommendedListings = Array.from(
         new Set(parsed.recommendedListingIds ?? [])
       )
@@ -322,30 +403,40 @@ export const chatWithBodloAssistant = catchAsync(
         .filter((item): item is GroundedListing => Boolean(item))
         .slice(0, 5);
 
-      sendResponse(res, 200, {
-        message: "Bodlo Assistant responded successfully",
+      const finalPrompts =
+        parsed.suggestedPrompts && parsed.suggestedPrompts.length > 0
+          ? parsed.suggestedPrompts
+          : DEFAULT_SUGGESTED_PROMPTS;
+
+      res.status(200).json({
+        success: true,
+        message: "Bodlo AI responded successfully",
+        reply: parsed.reply,
+        recommendedListings,
         data: {
           reply: parsed.reply,
           recommendedListings,
-          suggestedPrompts:
-            parsed.suggestedPrompts && parsed.suggestedPrompts.length > 0
-              ? parsed.suggestedPrompts
-              : DEFAULT_SUGGESTED_PROMPTS,
+          suggestedPrompts: finalPrompts,
           groundedCatalogCount: listings.length,
         },
       });
     } catch (error) {
-      console.error("[Bodlo Assistant] Gemini API error:", error);
+      console.error("[Bodlo AI] Gemini API error:", error);
 
-      sendResponse(res, 503, {
+      res.status(503).json({
         success: false,
-        message: "Bodlo Assistant encountered a temporary AI service error",
+        message: "Bodlo AI encountered a temporary service error",
+        reply:
+          fallbackRecommendations.length > 0
+            ? `I'm having trouble reaching Gemini right now, but here are ${fallbackRecommendations.length} live Bodlo listing(s) matching your query.`
+            : "Sorry, Bodlo AI is temporarily busy. Please try again in a moment.",
+        recommendedListings: fallbackRecommendations,
         data: {
           reply:
-            keywordMatches.length > 0
-              ? `I'm having trouble reaching our AI service right now, but here are ${keywordMatches.length} live Bodlo listing(s) that match your search.`
-              : "Sorry, Bodlo Assistant is temporarily busy right now. Please try again in a moment or use the marketplace search filters.",
-          recommendedListings: keywordMatches,
+            fallbackRecommendations.length > 0
+              ? `I'm having trouble reaching Gemini right now, but here are ${fallbackRecommendations.length} live Bodlo listing(s) matching your query.`
+              : "Sorry, Bodlo AI is temporarily busy. Please try again in a moment.",
+          recommendedListings: fallbackRecommendations,
           suggestedPrompts: DEFAULT_SUGGESTED_PROMPTS,
           degraded: true,
         },

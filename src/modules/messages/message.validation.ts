@@ -6,6 +6,13 @@ export const chatHistoryParamsSchema = z.object({
   otherUserId: objectIdSchema,
 });
 
+export const conversationIdParamSchema = z.object({
+  conversationId: z
+    .string()
+    .trim()
+    .min(10, "Valid conversationId is required"),
+});
+
 export const sendMessageSchema = z
   .object({
     listingId: objectIdSchema,

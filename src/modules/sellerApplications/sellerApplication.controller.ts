@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
 import { sendSellerApplicationDecisionEmail } from "../../utils/email.js";
+import { sendSellerStatusEmail } from "../../services/email.service.js";
 import { createNotification } from "../../utils/notification.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { User } from "../users/user.model.js";
@@ -219,6 +220,13 @@ async function processSellerApplicationDecision(params: {
         ? `Congratulations! Your seller application for "${application.businessName}" has been approved.`
         : `Your seller application for "${application.businessName}" was rejected.${note ? ` Reason: ${note}` : ""}`,
   });
+
+  await sendSellerStatusEmail(
+    applicant.email,
+    applicant.name,
+    params.decision,
+    note
+  );
 
   await sendSellerApplicationDecisionEmail({
     to: applicant.email,

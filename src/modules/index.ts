@@ -37,6 +37,7 @@ router.use("/payments", paymentRoutes);
 router.use("/reviews", reviewRoutes);
 router.use("/analytics", analyticsRoutes);
 router.use("/assistant", assistantRoutes);
+router.use("/ai", assistantRoutes);
 router.use("/messages", messageRoutes);
 router.use("/notifications", notificationRoutes);
 
