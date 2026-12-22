@@ -354,11 +354,10 @@ export const chatWithBodloAssistant = catchAsync(
 
     try {
       const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: "gemini-3.5-flash-lite",
         contents,
         config: {
           systemInstruction,
-          temperature: 0.3,
           responseMimeType: "application/json",
           responseSchema,
         },
@@ -382,13 +381,13 @@ export const chatWithBodloAssistant = catchAsync(
                 : rawText,
             recommendedListingIds: Array.isArray(candidate.recommendedListingIds)
               ? candidate.recommendedListingIds.filter(
-                  (id): id is string => typeof id === "string"
-                )
+                (id): id is string => typeof id === "string"
+              )
               : [],
             suggestedPrompts: Array.isArray(candidate.suggestedPrompts)
               ? candidate.suggestedPrompts
-                  .filter((p): p is string => typeof p === "string")
-                  .slice(0, 3)
+                .filter((p): p is string => typeof p === "string")
+                .slice(0, 3)
               : DEFAULT_SUGGESTED_PROMPTS,
           };
         } catch {
