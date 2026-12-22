@@ -47,6 +47,16 @@ const BANGLADESH_LOCATIONS = [
   "dhaka",
 ];
 
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"] as const;
+
+const SIMPLE_GREETING_PATTERN =
+  /^(?:hi|hey|hello|heya|yo|hola|salam|assalam(?:u|o)?\s*alaikum|good\s*(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you|ok|okay|sup)[\s!.,?]*$/i;
+
+function isSimpleGreeting(message: string): boolean {
+  const trimmed = message.trim();
+  return trimmed.length <= 40 && SIMPLE_GREETING_PATTERN.test(trimmed);
+}
+
 let genAiClient: GoogleGenAI | null = null;
 
 function getGenAI(): GoogleGenAI | null {
@@ -268,6 +278,7 @@ function buildSystemInstruction(
     "3. Briefly explain why each recommended item fits the buyer's budget, location, or needs.",
     "4. Only include exact `_id` values from LIVE_APPROVED_LISTINGS in `recommendedListingIds` (max 5).",
     "5. If no listing strictly matches, honestly say so and suggest the closest alternatives from LIVE_APPROVED_LISTINGS.",
+    "6. For simple greetings (e.g., \"hey\", \"hi\", \"hello\", \"salam\") or general FAQ questions where the user is not asking to browse or find products, reply naturally and concisely and return an EMPTY `recommendedListingIds: []` array.",
     "",
     "BODLO FAQ:",
     "- Payments: Server-verified SSLCommerz Sandbox checkout in BDT (bKash, Nagad, cards) with downloadable receipts.",
@@ -293,29 +304,29 @@ export const chatWithBodloAssistant = catchAsync(
       }>;
     };
 
+    const greeting = isSimpleGreeting(message);
     const { categories, listings, strictMatches } =
       await fetchGroundedMarketplaceContext(message);
 
     const listingById = new Map(listings.map((item) => [item.id, item]));
-    const fallbackRecommendations = (
-      strictMatches.length > 0 ? strictMatches : listings
-    ).slice(0, 5);
+    const fallbackRecommendations = greeting ? [] : strictMatches.slice(0, 5);
     const ai = getGenAI();
 
     if (!ai) {
+      console.error("Gemini error: GEMINI_API_KEY is not configured in .env");
+      const offlineReply = greeting
+        ? "Hey! I'm Bodlo Assistant. Tell me what you're looking for (category, budget in ৳, or location) or ask how buying, selling, and SSLCommerz checkout work on Bodlo."
+        : fallbackRecommendations.length > 0
+          ? `Bodlo AI is temporarily offline, but here are ${fallbackRecommendations.length} matching live listing(s) on Bodlo in Bangladeshi Taka (৳).`
+          : "Bodlo AI is temporarily unavailable because GEMINI_API_KEY is not configured.";
+
       res.status(503).json({
         success: false,
         message: "Bodlo AI service is currently unavailable",
-        reply:
-          fallbackRecommendations.length > 0
-            ? `Bodlo AI is temporarily offline, but here are ${fallbackRecommendations.length} live listing(s) on Bodlo in Bangladeshi Taka (৳).`
-            : "Bodlo AI is temporarily unavailable because GEMINI_API_KEY is not configured.",
+        reply: offlineReply,
         recommendedListings: fallbackRecommendations,
         data: {
-          reply:
-            fallbackRecommendations.length > 0
-              ? `Bodlo AI is temporarily offline, but here are ${fallbackRecommendations.length} live listing(s) on Bodlo in Bangladeshi Taka (৳).`
-              : "Bodlo AI is temporarily unavailable because GEMINI_API_KEY is not configured.",
+          reply: offlineReply,
           recommendedListings: fallbackRecommendations,
           suggestedPrompts: DEFAULT_SUGGESTED_PROMPTS,
           degraded: true,
@@ -353,15 +364,32 @@ export const chatWithBodloAssistant = catchAsync(
     };
 
     try {
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash-lite",
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema,
-        },
-      });
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null =
+        null;
+      let lastError: unknown = null;
+
+      for (const modelName of GEMINI_MODELS) {
+        try {
+          response = await ai.models.generateContent({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              responseSchema,
+            },
+          });
+          lastError = null;
+          break;
+        } catch (err) {
+          lastError = err;
+          console.error(`Gemini error (${modelName}):`, err);
+        }
+      }
+
+      if (!response) {
+        throw lastError ?? new Error("All Gemini models failed to respond");
+      }
 
       const rawText = response.text?.trim() ?? "";
       let parsed: AssistantModelOutput = {
@@ -395,12 +423,12 @@ export const chatWithBodloAssistant = catchAsync(
         }
       }
 
-      const recommendedListings = Array.from(
-        new Set(parsed.recommendedListingIds ?? [])
-      )
-        .map((id) => listingById.get(id))
-        .filter((item): item is GroundedListing => Boolean(item))
-        .slice(0, 5);
+      const recommendedListings = greeting
+        ? []
+        : Array.from(new Set(parsed.recommendedListingIds ?? []))
+            .map((id) => listingById.get(id))
+            .filter((item): item is GroundedListing => Boolean(item))
+            .slice(0, 5);
 
       const finalPrompts =
         parsed.suggestedPrompts && parsed.suggestedPrompts.length > 0
@@ -420,21 +448,21 @@ export const chatWithBodloAssistant = catchAsync(
         },
       });
     } catch (error) {
-      console.error("[Bodlo AI] Gemini API error:", error);
+      console.error("Gemini error:", error);
+
+      const errorReply = greeting
+        ? "Hey! I'm having a quick hiccup reaching Gemini right now. Please try again in a moment, or browse listings directly on Bodlo."
+        : fallbackRecommendations.length > 0
+          ? `I'm having trouble reaching Gemini right now, but here are ${fallbackRecommendations.length} matching live Bodlo listing(s).`
+          : "Sorry, Bodlo AI is temporarily busy. Please try again in a moment.";
 
       res.status(503).json({
         success: false,
         message: "Bodlo AI encountered a temporary service error",
-        reply:
-          fallbackRecommendations.length > 0
-            ? `I'm having trouble reaching Gemini right now, but here are ${fallbackRecommendations.length} live Bodlo listing(s) matching your query.`
-            : "Sorry, Bodlo AI is temporarily busy. Please try again in a moment.",
+        reply: errorReply,
         recommendedListings: fallbackRecommendations,
         data: {
-          reply:
-            fallbackRecommendations.length > 0
-              ? `I'm having trouble reaching Gemini right now, but here are ${fallbackRecommendations.length} live Bodlo listing(s) matching your query.`
-              : "Sorry, Bodlo AI is temporarily busy. Please try again in a moment.",
+          reply: errorReply,
           recommendedListings: fallbackRecommendations,
           suggestedPrompts: DEFAULT_SUGGESTED_PROMPTS,
           degraded: true,
