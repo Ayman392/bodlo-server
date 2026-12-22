@@ -637,6 +637,68 @@ export const listListingsAdmin = catchAsync(
   }
 );
 
+function dispatchListingModerationSideEffects(params: {
+  sellerId: Types.ObjectId | string;
+  listingId: string;
+  listingTitle: string;
+  action: "approved" | "rejected" | "featured" | "removed";
+  reason?: string;
+}): void {
+  void (async () => {
+    const seller = await User.findById(params.sellerId)
+      .select("name email")
+      .lean();
+    if (!seller) return;
+
+    const notifMap = {
+      approved: {
+        type: "listing_approved",
+        title: "Listing Approved",
+        href: `/listings/${params.listingId}`,
+        message: `Your listing "${params.listingTitle}" has been approved and is now live on Bodlo.`,
+      },
+      rejected: {
+        type: "listing_rejected",
+        title: "Listing Rejected",
+        href: "/dashboard/seller/listings",
+        message: `Your listing "${params.listingTitle}" was rejected.${params.reason ? ` Reason: ${params.reason}` : ""}`,
+      },
+      featured: {
+        type: "listing_featured",
+        title: "Listing Featured",
+        href: `/listings/${params.listingId}`,
+        message: `Your listing "${params.listingTitle}" is now Featured on Bodlo!`,
+      },
+      removed: {
+        type: "listing_removed",
+        title: "Listing Removed",
+        href: "/dashboard/seller/listings",
+        message: `Your listing "${params.listingTitle}" was removed by a Bodlo administrator.${params.reason ? ` Reason: ${params.reason}` : ""}`,
+      },
+    } as const;
+
+    const notif = notifMap[params.action];
+
+    await Promise.allSettled([
+      createNotification({
+        userId: params.sellerId,
+        type: notif.type,
+        title: notif.title,
+        href: notif.href,
+        message: notif.message,
+      }),
+      sendListingModerationEmail({
+        to: seller.email,
+        sellerName: seller.name,
+        listingTitle: params.listingTitle,
+        listingId: params.listingId,
+        action: params.action,
+        reason: params.reason,
+      }),
+    ]);
+  })().catch((err) => console.error("[Moderation side-effect]", err));
+}
+
 export const approveListingAdmin = catchAsync(
   async (req: Request, res: Response) => {
     const id = String(req.params.id);
@@ -649,25 +711,12 @@ export const approveListingAdmin = catchAsync(
     listing.status = "approved";
     await listing.save();
 
-    const seller = await User.findById(listing.sellerId)
-      .select("name email")
-      .lean();
-
-    if (seller) {
-      await createNotification({
-        userId: listing.sellerId,
-        type: "listing_approved",
-        message: `Your listing "${listing.title}" has been approved and is now live on Bodlo.`,
-      });
-
-      await sendListingModerationEmail({
-        to: seller.email,
-        sellerName: seller.name,
-        listingTitle: listing.title,
-        listingId: listing._id.toString(),
-        action: "approved",
-      });
-    }
+    dispatchListingModerationSideEffects({
+      sellerId: listing.sellerId,
+      listingId: listing._id.toString(),
+      listingTitle: listing.title,
+      action: "approved",
+    });
 
     sendResponse(res, 200, {
       message: "Listing approved successfully",
@@ -690,26 +739,13 @@ export const rejectListingAdmin = catchAsync(
     listing.isFeatured = false;
     await listing.save();
 
-    const seller = await User.findById(listing.sellerId)
-      .select("name email")
-      .lean();
-
-    if (seller) {
-      await createNotification({
-        userId: listing.sellerId,
-        type: "listing_rejected",
-        message: `Your listing "${listing.title}" was rejected.${body.reason ? ` Reason: ${body.reason}` : ""}`,
-      });
-
-      await sendListingModerationEmail({
-        to: seller.email,
-        sellerName: seller.name,
-        listingTitle: listing.title,
-        listingId: listing._id.toString(),
-        action: "rejected",
-        reason: body.reason,
-      });
-    }
+    dispatchListingModerationSideEffects({
+      sellerId: listing.sellerId,
+      listingId: listing._id.toString(),
+      listingTitle: listing.title,
+      action: "rejected",
+      reason: body.reason,
+    });
 
     sendResponse(res, 200, {
       message: "Listing rejected successfully",
@@ -748,25 +784,12 @@ export const featureListingAdmin = catchAsync(
     await listing.save();
 
     if (nextFeatured) {
-      const seller = await User.findById(listing.sellerId)
-        .select("name email")
-        .lean();
-
-      if (seller) {
-        await createNotification({
-          userId: listing.sellerId,
-          type: "listing_featured",
-          message: `Your listing "${listing.title}" is now Featured on Bodlo!`,
-        });
-
-        await sendListingModerationEmail({
-          to: seller.email,
-          sellerName: seller.name,
-          listingTitle: listing.title,
-          listingId: listing._id.toString(),
-          action: "featured",
-        });
-      }
+      dispatchListingModerationSideEffects({
+        sellerId: listing.sellerId,
+        listingId: listing._id.toString(),
+        listingTitle: listing.title,
+        action: "featured",
+      });
     }
 
     sendResponse(res, 200, {
@@ -800,35 +823,25 @@ export const removeListingAdmin = catchAsync(
       );
     }
 
-    const seller = await User.findById(listing.sellerId)
-      .select("name email")
-      .lean();
-
     const listingTitle = listing.title;
     const listingId = listing._id.toString();
+    const sellerId = listing.sellerId;
 
-    await listing.deleteOne();
-    await User.updateMany(
-      { wishlist: listing._id },
-      { $pull: { wishlist: listing._id } }
-    );
+    await Promise.all([
+      listing.deleteOne(),
+      User.updateMany(
+        { wishlist: listing._id },
+        { $pull: { wishlist: listing._id } }
+      ),
+    ]);
 
-    if (seller) {
-      await createNotification({
-        userId: listing.sellerId,
-        type: "listing_removed",
-        message: `Your listing "${listingTitle}" was removed by a Bodlo administrator.${body.reason ? ` Reason: ${body.reason}` : ""}`,
-      });
-
-      await sendListingModerationEmail({
-        to: seller.email,
-        sellerName: seller.name,
-        listingTitle,
-        listingId,
-        action: "removed",
-        reason: body.reason,
-      });
-    }
+    dispatchListingModerationSideEffects({
+      sellerId,
+      listingId,
+      listingTitle,
+      action: "removed",
+      reason: body.reason,
+    });
 
     sendResponse(res, 200, {
       message: "Listing removed by administrator successfully",
@@ -868,34 +881,13 @@ export const moderateListingAdmin = catchAsync(
     await listing.save();
 
     if (status === "approved" || status === "rejected") {
-      const seller = await User.findById(listing.sellerId)
-        .select("name email")
-        .lean();
-
-      if (seller) {
-        await createNotification({
-          userId: listing.sellerId,
-          type: status === "approved" ? "listing_approved" : "listing_rejected",
-          title: status === "approved" ? "Listing Approved" : "Listing Rejected",
-          href:
-            status === "approved"
-              ? `/listings/${listing._id}`
-              : "/dashboard/seller/listings",
-          message:
-            status === "approved"
-              ? `Your listing "${listing.title}" has been approved and is now live on Bodlo.`
-              : `Your listing "${listing.title}" was rejected.${adminNote ? ` Reason: ${adminNote}` : ""}`,
-        });
-
-        await sendListingModerationEmail({
-          to: seller.email,
-          sellerName: seller.name,
-          listingTitle: listing.title,
-          listingId: listing._id.toString(),
-          action: status,
-          reason: adminNote,
-        });
-      }
+      dispatchListingModerationSideEffects({
+        sellerId: listing.sellerId,
+        listingId: listing._id.toString(),
+        listingTitle: listing.title,
+        action: status,
+        reason: adminNote,
+      });
     }
 
     sendResponse(res, 200, {

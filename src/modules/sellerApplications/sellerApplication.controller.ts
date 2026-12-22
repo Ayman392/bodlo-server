@@ -2,7 +2,6 @@ import type { Request, Response } from "express";
 import { Types } from "mongoose";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
-import { sendSellerApplicationDecisionEmail } from "../../utils/email.js";
 import { sendSellerStatusEmail } from "../../services/email.service.js";
 import { createNotification } from "../../utils/notification.js";
 import { sendResponse } from "../../utils/sendResponse.js";
@@ -190,7 +189,6 @@ async function processSellerApplicationDecision(params: {
   }
   application.reviewedBy = new Types.ObjectId(params.reviewerId);
   application.reviewedAt = new Date();
-  await application.save();
 
   if (params.decision === "approved") {
     applicant.role = "seller";
@@ -201,40 +199,36 @@ async function processSellerApplicationDecision(params: {
   } else {
     applicant.sellerStatus = "rejected";
   }
-  await applicant.save();
 
-  await createNotification({
-    userId: applicant._id,
-    type:
-      params.decision === "approved"
-        ? "seller_application_approved"
-        : "seller_application_rejected",
-    title:
-      params.decision === "approved"
-        ? "Seller Application Approved"
-        : "Seller Application Rejected",
-    href:
-      params.decision === "approved" ? "/dashboard/seller" : "/dashboard/user",
-    message:
-      params.decision === "approved"
-        ? `Congratulations! Your seller application for "${application.businessName}" has been approved.`
-        : `Your seller application for "${application.businessName}" was rejected.${note ? ` Reason: ${note}` : ""}`,
-  });
+  // Run essential DB updates concurrently
+  await Promise.all([application.save(), applicant.save()]);
 
-  await sendSellerStatusEmail(
-    applicant.email,
-    applicant.name,
-    params.decision,
-    note
-  );
-
-  await sendSellerApplicationDecisionEmail({
-    to: applicant.email,
-    name: applicant.name,
-    businessName: application.businessName,
-    status: params.decision,
-    reason: note,
-  });
+  // Fire-and-forget non-critical side effects so the HTTP response returns immediately
+  void Promise.allSettled([
+    createNotification({
+      userId: applicant._id,
+      type:
+        params.decision === "approved"
+          ? "seller_application_approved"
+          : "seller_application_rejected",
+      title:
+        params.decision === "approved"
+          ? "Seller Application Approved"
+          : "Seller Application Rejected",
+      href:
+        params.decision === "approved" ? "/dashboard/seller" : "/dashboard/user",
+      message:
+        params.decision === "approved"
+          ? `Congratulations! Your seller application for "${application.businessName}" has been approved.`
+          : `Your seller application for "${application.businessName}" was rejected.${note ? ` Reason: ${note}` : ""}`,
+    }),
+    sendSellerStatusEmail(
+      applicant.email,
+      applicant.name,
+      params.decision,
+      note
+    ),
+  ]).catch((err) => console.error("[Moderation side-effect]", err));
 
   return application;
 }
