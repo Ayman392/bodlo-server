@@ -7,6 +7,10 @@ export interface ISellerApplication extends Document {
   businessName: string;
   businessDescription: string;
   nidOrDocument: string;
+  phone?: string;
+  address?: string;
+  reason?: string;
+  adminNote?: string;
   status: SellerApplicationStatus;
   reviewedBy?: Types.ObjectId;
   reviewedAt?: Date;
@@ -33,6 +37,22 @@ const sellerApplicationSchema = new Schema<ISellerApplication>(
     nidOrDocument: {
       type: String,
       required: true,
+      trim: true,
+    },
+    phone: {
+      type: String,
+      trim: true,
+    },
+    address: {
+      type: String,
+      trim: true,
+    },
+    reason: {
+      type: String,
+      trim: true,
+    },
+    adminNote: {
+      type: String,
       trim: true,
     },
     status: {

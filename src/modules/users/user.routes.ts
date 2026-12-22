@@ -9,6 +9,7 @@ import {
   toggleBanUserAdmin,
   toggleWishlist,
   updateMyProfile,
+  updateUserRoleAdmin,
 } from "./user.controller.js";
 import {
   banUserSchema,
@@ -16,6 +17,7 @@ import {
   listUsersQuerySchema,
   promoteUserSchema,
   updateProfileSchema,
+  updateUserRoleSchema,
   userIdParamSchema,
 } from "./user.validation.js";
 
@@ -25,6 +27,12 @@ const router = Router();
 router.get("/me", verifyAuth, getMyProfile);
 router.patch(
   "/me",
+  verifyAuth,
+  validateRequest({ body: updateProfileSchema }),
+  updateMyProfile
+);
+router.patch(
+  "/profile",
   verifyAuth,
   validateRequest({ body: updateProfileSchema }),
   updateMyProfile
@@ -62,6 +70,14 @@ router.patch(
   requireRole("admin"),
   validateRequest({ params: userIdParamSchema, body: promoteUserSchema }),
   promoteUserToSellerAdmin
+);
+
+router.patch(
+  "/:id/role",
+  verifyAuth,
+  requireRole("admin"),
+  validateRequest({ params: userIdParamSchema, body: updateUserRoleSchema }),
+  updateUserRoleAdmin
 );
 
 export const userRoutes = router;

@@ -24,14 +24,33 @@ export const getMyProfile = catchAsync(async (req: Request, res: Response) => {
 
 export const updateMyProfile = catchAsync(
   async (req: Request, res: Response) => {
-    const allowedUpdates = req.body as {
+    const body = req.body as {
       name?: string;
       profileImage?: string;
+      image?: string;
       phone?: string;
+      location?: string;
       address?: string;
       businessName?: string;
       businessDescription?: string;
     };
+
+    const allowedUpdates: Record<string, string | undefined> = {};
+    if (body.name !== undefined) allowedUpdates.name = body.name;
+    if (body.profileImage !== undefined) {
+      allowedUpdates.profileImage = body.profileImage;
+    } else if (body.image !== undefined) {
+      allowedUpdates.profileImage = body.image;
+    }
+    if (body.phone !== undefined) allowedUpdates.phone = body.phone;
+    if (body.location !== undefined) allowedUpdates.location = body.location;
+    if (body.address !== undefined) allowedUpdates.address = body.address;
+    if (body.businessName !== undefined) {
+      allowedUpdates.businessName = body.businessName;
+    }
+    if (body.businessDescription !== undefined) {
+      allowedUpdates.businessDescription = body.businessDescription;
+    }
 
     const updatedUser = await User.findByIdAndUpdate(
       req.user!.id,
@@ -246,6 +265,46 @@ export const promoteUserToSellerAdmin = catchAsync(
 
     sendResponse(res, 200, {
       message: "User promoted to approved seller successfully",
+      data: user,
+    });
+  }
+);
+
+export const updateUserRoleAdmin = catchAsync(
+  async (req: Request, res: Response) => {
+    const targetUserId = String(req.params.id);
+    const { role, isVerified } = req.body as {
+      role?: "admin" | "user" | "seller";
+      isVerified?: boolean;
+    };
+
+    if (targetUserId === req.user!.id && role && role !== "admin") {
+      throw new AppError(400, "Administrators cannot demote themselves");
+    }
+
+    const user = await User.findById(targetUserId).select("-password");
+    if (!user) {
+      throw new AppError(404, "User not found");
+    }
+
+    if (role !== undefined) {
+      user.role = role;
+      if (role === "seller") {
+        user.sellerStatus = "approved";
+        if (isVerified === undefined) {
+          user.isVerified = true;
+        }
+      }
+    }
+
+    if (isVerified !== undefined) {
+      user.isVerified = isVerified;
+    }
+
+    await user.save();
+
+    sendResponse(res, 200, {
+      message: "User role and verification status updated successfully",
       data: user,
     });
   }

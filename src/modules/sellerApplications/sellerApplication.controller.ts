@@ -12,11 +12,26 @@ import { listSellerApplicationsQuerySchema } from "./sellerApplication.validatio
 export const applyToBecomeSeller = catchAsync(
   async (req: Request, res: Response) => {
     const userId = req.user!.id;
-    const { businessName, businessDescription, nidOrDocument } = req.body as {
+    const {
+      businessName,
+      businessDescription,
+      nidOrDocument,
+      nidNumber,
+      phone,
+      address,
+      reason,
+    } = req.body as {
       businessName: string;
-      businessDescription: string;
-      nidOrDocument: string;
+      businessDescription?: string;
+      nidOrDocument?: string;
+      nidNumber?: string;
+      phone?: string;
+      address?: string;
+      reason?: string;
     };
+
+    const resolvedDocument = (nidOrDocument || nidNumber || "").trim();
+    const resolvedDescription = (businessDescription || reason || "").trim();
 
     const user = await User.findById(userId);
     if (!user) {
@@ -28,7 +43,7 @@ export const applyToBecomeSeller = catchAsync(
     }
 
     if (user.role === "seller" && user.sellerStatus === "approved") {
-      throw new AppError(400, "You are already an approved seller");
+      throw new AppError(409, "You are already an approved seller");
     }
 
     const existingPending = await SellerApplication.findOne({
@@ -43,17 +58,43 @@ export const applyToBecomeSeller = catchAsync(
       );
     }
 
-    const application = await SellerApplication.create({
+    // If previously rejected, allow resubmission by updating the existing record back to pending
+    const existingRejected = await SellerApplication.findOne({
       userId,
-      businessName,
-      businessDescription,
-      nidOrDocument,
-      status: "pending",
-    });
+      status: "rejected",
+    }).sort({ createdAt: -1 });
+
+    let application;
+    if (existingRejected) {
+      existingRejected.businessName = businessName;
+      existingRejected.businessDescription = resolvedDescription;
+      existingRejected.nidOrDocument = resolvedDocument;
+      if (phone !== undefined) existingRejected.phone = phone;
+      if (address !== undefined) existingRejected.address = address;
+      if (reason !== undefined) existingRejected.reason = reason;
+      existingRejected.status = "pending";
+      existingRejected.adminNote = undefined;
+      existingRejected.reviewedBy = undefined;
+      existingRejected.reviewedAt = undefined;
+      application = await existingRejected.save();
+    } else {
+      application = await SellerApplication.create({
+        userId,
+        businessName,
+        businessDescription: resolvedDescription,
+        nidOrDocument: resolvedDocument,
+        phone,
+        address,
+        reason,
+        status: "pending",
+      });
+    }
 
     user.sellerStatus = "pending";
     user.businessName = businessName;
-    user.businessDescription = businessDescription;
+    user.businessDescription = resolvedDescription;
+    if (phone) user.phone = phone;
+    if (address) user.address = address;
     await user.save();
 
     sendResponse(res, 201, {
@@ -121,6 +162,7 @@ async function processSellerApplicationDecision(params: {
   reviewerId: string;
   decision: "approved" | "rejected";
   reason?: string;
+  adminNote?: string;
 }) {
   const application = await SellerApplication.findById(params.applicationId);
   if (!application) {
@@ -139,7 +181,12 @@ async function processSellerApplicationDecision(params: {
     throw new AppError(404, "Applicant user not found");
   }
 
+  const note = params.adminNote ?? params.reason;
+
   application.status = params.decision;
+  if (note !== undefined) {
+    application.adminNote = note;
+  }
   application.reviewedBy = new Types.ObjectId(params.reviewerId);
   application.reviewedAt = new Date();
   await application.save();
@@ -147,6 +194,7 @@ async function processSellerApplicationDecision(params: {
   if (params.decision === "approved") {
     applicant.role = "seller";
     applicant.sellerStatus = "approved";
+    applicant.isVerified = true;
     applicant.businessName = application.businessName;
     applicant.businessDescription = application.businessDescription;
   } else {
@@ -160,10 +208,16 @@ async function processSellerApplicationDecision(params: {
       params.decision === "approved"
         ? "seller_application_approved"
         : "seller_application_rejected",
+    title:
+      params.decision === "approved"
+        ? "Seller Application Approved"
+        : "Seller Application Rejected",
+    href:
+      params.decision === "approved" ? "/dashboard/seller" : "/dashboard/user",
     message:
       params.decision === "approved"
         ? `Congratulations! Your seller application for "${application.businessName}" has been approved.`
-        : `Your seller application for "${application.businessName}" was rejected.${params.reason ? ` Reason: ${params.reason}` : ""}`,
+        : `Your seller application for "${application.businessName}" was rejected.${note ? ` Reason: ${note}` : ""}`,
   });
 
   await sendSellerApplicationDecisionEmail({
@@ -171,7 +225,7 @@ async function processSellerApplicationDecision(params: {
     name: applicant.name,
     businessName: application.businessName,
     status: params.decision,
-    reason: params.reason,
+    reason: note,
   });
 
   return application;
@@ -211,9 +265,10 @@ export const rejectSellerApplicationAdmin = catchAsync(
 
 export const reviewSellerApplicationAdmin = catchAsync(
   async (req: Request, res: Response) => {
-    const { status, reason } = req.body as {
+    const { status, reason, adminNote } = req.body as {
       status: "approved" | "rejected";
       reason?: string;
+      adminNote?: string;
     };
 
     const application = await processSellerApplicationDecision({
@@ -221,6 +276,7 @@ export const reviewSellerApplicationAdmin = catchAsync(
       reviewerId: req.user!.id,
       decision: status,
       reason,
+      adminNote,
     });
 
     sendResponse(res, 200, {

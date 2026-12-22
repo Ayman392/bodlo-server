@@ -5,7 +5,9 @@ export const updateProfileSchema = z
   .object({
     name: z.string().trim().min(2, "Name must be at least 2 characters").max(100).optional(),
     profileImage: z.string().trim().url("Profile image must be a valid URL").or(z.literal("")).optional(),
+    image: z.string().trim().url("Image must be a valid URL").or(z.literal("")).optional(),
     phone: z.string().trim().max(30).optional(),
+    location: z.string().trim().max(200).optional(),
     address: z.string().trim().max(300).optional(),
     businessName: z.string().trim().max(120).optional(),
     businessDescription: z.string().trim().max(1000).optional(),
@@ -41,3 +43,13 @@ export const promoteUserSchema = z
     businessDescription: z.string().trim().max(1000).optional(),
   })
   .optional();
+
+export const updateUserRoleSchema = z
+  .object({
+    role: z.enum(["admin", "user", "seller"]).optional(),
+    isVerified: z.boolean().optional(),
+  })
+  .refine(
+    (data) => data.role !== undefined || data.isVerified !== undefined,
+    { message: "Provide at least role or isVerified to update" }
+  );

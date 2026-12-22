@@ -6,6 +6,10 @@ export const env = {
   serverUrl: process.env.SERVER_URL || "http://localhost:5000",
   clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
   mongodbUri: process.env.MONGODB_URI || "",
+  jwtSecret:
+    process.env.JWT_SECRET ||
+    process.env.BETTER_AUTH_SECRET ||
+    "bodlo-dev-jwt-secret-change-me",
   betterAuth: {
     secret: process.env.BETTER_AUTH_SECRET || "",
     url: process.env.BETTER_AUTH_URL || "http://localhost:5000",

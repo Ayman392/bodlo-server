@@ -3,7 +3,9 @@ import mongoose, { Schema, type Document, type Model, type Types } from "mongoos
 export interface INotification extends Document {
   userId: Types.ObjectId;
   type: string;
+  title?: string;
   message: string;
+  href?: string;
   isRead: boolean;
   createdAt: Date;
 }
@@ -20,9 +22,17 @@ const notificationSchema = new Schema<INotification>(
       required: true,
       trim: true,
     },
+    title: {
+      type: String,
+      trim: true,
+    },
     message: {
       type: String,
       required: true,
+      trim: true,
+    },
+    href: {
+      type: String,
       trim: true,
     },
     isRead: {

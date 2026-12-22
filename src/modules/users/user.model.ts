@@ -1,7 +1,7 @@
 import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
 
 export type UserRole = "admin" | "user" | "seller";
-export type SellerStatus = "pending" | "approved" | "rejected";
+export type SellerStatus = "none" | "pending" | "approved" | "rejected";
 
 export interface IUser extends Document {
   name: string;
@@ -10,10 +10,12 @@ export interface IUser extends Document {
   profileImage?: string;
   phone?: string;
   address?: string;
+  location?: string;
   role: UserRole;
   sellerStatus?: SellerStatus;
   businessName?: string;
   businessDescription?: string;
+  isVerified: boolean;
   isBanned: boolean;
   wishlist: Types.ObjectId[];
   createdAt: Date;
@@ -52,6 +54,11 @@ const userSchema = new Schema<IUser>(
       default: "",
       trim: true,
     },
+    location: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     role: {
       type: String,
       enum: ["admin", "user", "seller"],
@@ -59,7 +66,8 @@ const userSchema = new Schema<IUser>(
     },
     sellerStatus: {
       type: String,
-      enum: ["pending", "approved", "rejected"],
+      enum: ["none", "pending", "approved", "rejected"],
+      default: "none",
     },
     businessName: {
       type: String,
@@ -68,6 +76,10 @@ const userSchema = new Schema<IUser>(
     businessDescription: {
       type: String,
       trim: true,
+    },
+    isVerified: {
+      type: Boolean,
+      default: false,
     },
     isBanned: {
       type: Boolean,

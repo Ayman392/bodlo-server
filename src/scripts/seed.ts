@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { connectDB } from "../config/db.js";
 import { env } from "../config/env.js";
@@ -51,78 +52,102 @@ async function seed() {
   ]);
 
   // 1. Seed Users (1 admin, 2 approved sellers, 1 pending seller, 2 buyers)
+  const devPassword = "Password123!";
+  const passwordHash = await bcrypt.hash(devPassword, 10);
+
   const [admin, seller1, seller2, pendingSeller, buyer1, buyer2] =
     await User.insertMany([
       {
         name: "Ayman Rahman",
         email: "admin@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=240&q=80",
         phone: "01711-000001",
         address: "Gulshan 2, Dhaka 1212",
+        location: "Gulshan 2, Dhaka",
         role: "admin",
+        sellerStatus: "none",
+        isVerified: true,
         isBanned: false,
       },
       {
         name: "Rafiq Hasan",
         email: "rafiq.seller@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&q=80",
         phone: "01712-345678",
         address: "Mirpur 10, Dhaka 1216",
+        location: "Mirpur, Dhaka",
         role: "seller",
         sellerStatus: "approved",
         businessName: "Dhaka Tech Vault",
         businessDescription:
           "Verified pre-owned laptops, phones, smartwatches, and audio gear inspected in Mirpur.",
+        isVerified: true,
         isBanned: false,
       },
       {
         name: "Nusrat Jahan",
         email: "nusrat.seller@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=240&q=80",
         phone: "01819-445566",
         address: "Dhanmondi 27, Dhaka 1209",
+        location: "Dhanmondi, Dhaka",
         role: "seller",
         sellerStatus: "approved",
         businessName: "Nusrat Pre-Loved Hub",
         businessDescription:
           "Curated furniture, academic books, home appliances, and commuter gear from Dhaka homes.",
+        isVerified: true,
         isBanned: false,
       },
       {
         name: "Mehedi Karim",
         email: "mehedi.pending@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=240&q=80",
         phone: "01911-778899",
         address: "Uttara Sector 7, Dhaka 1230",
+        location: "Uttara, Dhaka",
         role: "user",
         sellerStatus: "pending",
         businessName: "Mehedi Gadgets BD",
         businessDescription:
           "Selling gently used cameras, lenses, and gaming peripherals.",
+        isVerified: false,
         isBanned: false,
       },
       {
         name: "Tanvir Ahmed",
         email: "tanvir.buyer@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1527980965255-d3b416303d12?w=240&q=80",
         phone: "01670-112233",
         address: "House 14, Road 7, Mirpur 10, Dhaka 1216",
+        location: "Mirpur, Dhaka",
         role: "user",
+        sellerStatus: "none",
+        isVerified: false,
         isBanned: false,
       },
       {
         name: "Sadia Islam",
         email: "sadia.buyer@bodlo.app",
+        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=240&q=80",
         phone: "01755-998877",
         address: "Zindabazar, Sylhet 3100",
+        location: "Sylhet",
         role: "user",
+        sellerStatus: "none",
+        isVerified: false,
         isBanned: false,
       },
     ]);
@@ -836,6 +861,13 @@ async function seed() {
     messages: 2,
     notifications: 3,
   });
+  console.log("\nDevelopment login credentials (password for all accounts):", devPassword);
+  console.log("  Admin:           admin@bodlo.app");
+  console.log("  Approved Seller: rafiq.seller@bodlo.app");
+  console.log("  Approved Seller: nusrat.seller@bodlo.app");
+  console.log("  Pending Seller:  mehedi.pending@bodlo.app");
+  console.log("  Buyer:           tanvir.buyer@bodlo.app");
+  console.log("  Buyer:           sadia.buyer@bodlo.app");
 }
 
 seed()
