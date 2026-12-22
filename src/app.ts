@@ -52,6 +52,7 @@ app.use(
     },
   })
 );
+// Parse SSLCommerz form-encoded POST callbacks
 app.use(express.urlencoded({ extended: true }));
 
 app.get("/", (_req, res) => {

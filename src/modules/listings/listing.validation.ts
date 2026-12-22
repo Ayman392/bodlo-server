@@ -50,6 +50,8 @@ export const createListingSchema = z.object({
     .trim()
     .min(2, "Location must be at least 2 characters")
     .max(150),
+  specifications: z.record(z.string().trim().min(1), z.string().trim()).optional(),
+  isNegotiable: z.boolean().optional(),
 });
 
 export const updateListingSchema = z
@@ -65,6 +67,10 @@ export const updateListingSchema = z
     categoryId: objectIdSchema.optional(),
     condition: z.enum(listingConditionValues).optional(),
     location: z.string().trim().min(2).max(150).optional(),
+    specifications: z
+      .record(z.string().trim().min(1), z.string().trim())
+      .optional(),
+    isNegotiable: z.boolean().optional(),
     status: z.enum(["active", "sold"]).optional(),
   })
   .strict()

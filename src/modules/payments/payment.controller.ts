@@ -15,11 +15,12 @@ import { listPaymentsQuerySchema } from "./payment.validation.js";
 let stripeClient: Stripe | null = null;
 
 function getStripe(): Stripe {
-  if (!env.stripe.secretKey) {
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+  if (!secretKey) {
     throw new AppError(500, "STRIPE_SECRET_KEY is not configured on the server");
   }
   if (!stripeClient) {
-    stripeClient = new Stripe(env.stripe.secretKey);
+    stripeClient = new Stripe(secretKey);
   }
   return stripeClient;
 }
@@ -250,7 +251,8 @@ export const handleStripeWebhook = catchAsync(
       throw new AppError(400, "Missing stripe-signature header");
     }
 
-    if (!env.stripe.webhookSecret) {
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    if (!webhookSecret) {
       throw new AppError(
         500,
         "STRIPE_WEBHOOK_SECRET is not configured on the server"
@@ -273,7 +275,7 @@ export const handleStripeWebhook = catchAsync(
       event = stripe.webhooks.constructEvent(
         rawBody,
         signature,
-        env.stripe.webhookSecret
+        webhookSecret
       );
     } catch (error) {
       throw new AppError(

@@ -1,13 +1,24 @@
 import mongoose, { Schema, type Document, type Model, type Types } from "mongoose";
 
-export type PaymentRecordStatus = "pending" | "paid" | "failed" | "refunded";
+export type PaymentProvider = "sslcommerz" | "stripe";
+export type PaymentRecordStatus =
+  | "pending"
+  | "paid"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "refunded";
 
 export interface IPayment extends Document {
   orderId: Types.ObjectId;
   transactionId: string;
   amount: number;
   method: string;
+  provider: PaymentProvider;
   status: PaymentRecordStatus;
+  valId?: string;
+  bankTranId?: string;
+  cardType?: string;
   gatewayResponse?: Record<string, unknown>;
   createdAt: Date;
 }
@@ -33,12 +44,30 @@ const paymentSchema = new Schema<IPayment>(
     method: {
       type: String,
       required: true,
+      default: "sslcommerz",
       trim: true,
+    },
+    provider: {
+      type: String,
+      enum: ["sslcommerz", "stripe"],
+      default: "sslcommerz",
     },
     status: {
       type: String,
-      enum: ["pending", "paid", "failed", "refunded"],
+      enum: ["pending", "paid", "succeeded", "failed", "cancelled", "refunded"],
       default: "pending",
+    },
+    valId: {
+      type: String,
+      trim: true,
+    },
+    bankTranId: {
+      type: String,
+      trim: true,
+    },
+    cardType: {
+      type: String,
+      trim: true,
     },
     gatewayResponse: {
       type: Schema.Types.Mixed,

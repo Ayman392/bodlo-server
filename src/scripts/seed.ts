@@ -21,6 +21,8 @@ interface SeedListingInput {
   seller: "seller1" | "seller2";
   status: ListingStatus;
   isFeatured?: boolean;
+  isNegotiable: boolean;
+  specifications: Record<string, string>;
   views: number;
   images: string[];
 }
@@ -230,6 +232,14 @@ async function seed() {
       seller: "seller1",
       status: "approved",
       isFeatured: true,
+      isNegotiable: true,
+      specifications: {
+        Brand: "Apple",
+        Processor: "Apple M1",
+        RAM: "8GB",
+        Storage: "256GB SSD",
+        "Battery Health": "91% (74 cycles)",
+      },
       views: 420,
       images: [
         "https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=800&q=80",
@@ -246,6 +256,14 @@ async function seed() {
       seller: "seller1",
       status: "approved",
       isFeatured: true,
+      isNegotiable: false,
+      specifications: {
+        Brand: "Apple",
+        Storage: "128GB",
+        "Battery Health": "92%",
+        Color: "Midnight",
+        "SIM Type": "Factory Unlocked",
+      },
       views: 388,
       images: [
         "https://images.unsplash.com/photo-1632661674596-df8be070a5c5?w=800&q=80",
@@ -262,6 +280,13 @@ async function seed() {
       seller: "seller1",
       status: "approved",
       isFeatured: true,
+      isNegotiable: true,
+      specifications: {
+        Brand: "Sony",
+        Type: "Over-Ear ANC",
+        Connectivity: "Bluetooth 5.0 / 3.5mm",
+        Color: "Black",
+      },
       views: 265,
       images: [
         "https://images.unsplash.com/photo-1618366712010-f4ae9c647dcb?w=800&q=80",
@@ -278,6 +303,13 @@ async function seed() {
       seller: "seller2",
       status: "approved",
       isFeatured: true,
+      isNegotiable: true,
+      specifications: {
+        Material: "Engineered Wood & Steel",
+        Dimensions: "4ft × 2ft × 2.5ft",
+        Color: "Walnut Oak",
+        Features: "Cable tray & side drawer",
+      },
       views: 192,
       images: [
         "https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&q=80",
@@ -294,6 +326,13 @@ async function seed() {
       seller: "seller2",
       status: "approved",
       isFeatured: true,
+      isNegotiable: true,
+      specifications: {
+        Brand: "Phoenix",
+        Frame: "Aluminum Alloy",
+        Gears: "21-Speed Shimano",
+        "Wheel Size": "26 inch",
+      },
       views: 214,
       images: [
         "https://images.unsplash.com/photo-1532298229144-0ec0c57515c7?w=800&q=80",
@@ -310,6 +349,13 @@ async function seed() {
       seller: "seller1",
       status: "approved",
       isFeatured: true,
+      isNegotiable: false,
+      specifications: {
+        Brand: "Canon",
+        Sensor: "24.1MP APS-C CMOS",
+        Lens: "EF-M 15-45mm Kit",
+        "Shutter Count": "Under 6,500",
+      },
       views: 310,
       images: [
         "https://images.unsplash.com/photo-1516035069371-29a1b244cc32?w=800&q=80",
@@ -327,6 +373,14 @@ async function seed() {
       location: "Banani, Dhaka",
       seller: "seller1",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Brand: "Lenovo",
+        Processor: "Intel Core i5-1135G7",
+        RAM: "16GB",
+        Storage: "512GB NVMe SSD",
+        Display: "14\" FHD IPS",
+      },
       views: 174,
       images: [
         "https://images.unsplash.com/photo-1588872657578-7efd1f1555ed?w=800&q=80",
@@ -342,6 +396,14 @@ async function seed() {
       location: "Uttara, Dhaka",
       seller: "seller1",
       status: "approved",
+      isNegotiable: false,
+      specifications: {
+        Brand: "Samsung",
+        RAM: "12GB",
+        Storage: "256GB",
+        "Battery Health": "95%",
+        "S-Pen": "Included",
+      },
       views: 298,
       images: [
         "https://images.unsplash.com/photo-1610945415295-d9bbf067e59c?w=800&q=80",
@@ -357,6 +419,13 @@ async function seed() {
       location: "Mirpur, Dhaka",
       seller: "seller1",
       status: "approved",
+      isNegotiable: false,
+      specifications: {
+        Brand: "Keychron",
+        Layout: "75% Compact",
+        Switches: "Gateron Brown (Hot-swap)",
+        Connectivity: "Bluetooth / USB-C",
+      },
       views: 145,
       images: [
         "https://images.unsplash.com/photo-1595225476474-87563907a212?w=800&q=80",
@@ -372,6 +441,13 @@ async function seed() {
       location: "Mirpur, Dhaka",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Material: "Breathable Mesh & Nylon Base",
+        Dimensions: "24in × 24in × 46in",
+        Color: "Charcoal Black",
+        Adjustability: "Lumbar & Height",
+      },
       views: 158,
       images: [
         "https://images.unsplash.com/photo-1580480055273-228ff5388ef8?w=800&q=80",
@@ -387,6 +463,13 @@ async function seed() {
       location: "Sylhet",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Material: "Teak-Finish Laminated Board",
+        Dimensions: "2.5ft × 1ft × 5.5ft",
+        Capacity: "60+ books",
+        Tiers: "5 shelves",
+      },
       views: 92,
       images: [
         "https://images.unsplash.com/photo-1594620302200-9a762244a156?w=800&q=80",
@@ -402,6 +485,13 @@ async function seed() {
       location: "Dhanmondi, Dhaka",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Subjects: "Algorithms, OS, Networks, DBMS",
+        Quantity: "7 Books",
+        Format: "Paperback",
+        "Condition Note": "Minimal pencil highlights",
+      },
       views: 132,
       images: [
         "https://images.unsplash.com/photo-1495446815901-a7297e633e8d?w=800&q=80",
@@ -417,6 +507,13 @@ async function seed() {
       location: "Chattogram",
       seller: "seller2",
       status: "approved",
+      isNegotiable: false,
+      specifications: {
+        Publisher: "Cambridge",
+        Edition: "Books 12–18 (Academic)",
+        Quantity: "7 Books",
+        "Answer Sheets": "Unused",
+      },
       views: 118,
       images: [
         "https://images.unsplash.com/photo-1512820790803-83ca734da794?w=800&q=80",
@@ -432,6 +529,13 @@ async function seed() {
       location: "Banani, Dhaka",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Brand: "Herschel",
+        Capacity: "25L",
+        Material: "Heavyweight Canvas",
+        Color: "Navy",
+      },
       views: 87,
       images: [
         "https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=800&q=80",
@@ -447,6 +551,13 @@ async function seed() {
       location: "Uttara, Dhaka",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Material: "Genuine Leather",
+        Size: "L",
+        Color: "Matte Black",
+        "Times Worn": "2",
+      },
       views: 109,
       images: [
         "https://images.unsplash.com/photo-1551028719-00167b16eac5?w=800&q=80",
@@ -462,6 +573,12 @@ async function seed() {
       location: "Sylhet",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Brand: "Yonex",
+        Model: "Astrox Pair",
+        Included: "Thermal Bag & Shuttles",
+      },
       views: 76,
       images: [
         "https://images.unsplash.com/photo-1626224583764-f87db24ac4ea?w=800&q=80",
@@ -477,6 +594,13 @@ async function seed() {
       location: "Chattogram",
       seller: "seller2",
       status: "approved",
+      isNegotiable: true,
+      specifications: {
+        Brand: "Walton",
+        Capacity: "25 Liters",
+        Modes: "Microwave, Grill, Defrost",
+        Interior: "Stainless Steel",
+      },
       views: 115,
       images: [
         "https://images.unsplash.com/photo-1574269909862-7e1d70bb8078?w=800&q=80",
@@ -492,6 +616,12 @@ async function seed() {
       location: "Banani, Dhaka",
       seller: "seller2",
       status: "approved",
+      isNegotiable: false,
+      specifications: {
+        Brand: "Philips",
+        Coverage: "Up to 32 sqm",
+        Filter: "True HEPA (70% remaining)",
+      },
       views: 141,
       images: [
         "https://images.unsplash.com/photo-1585771724684-38269d6639fd?w=800&q=80",
@@ -509,6 +639,13 @@ async function seed() {
       location: "Uttara, Dhaka",
       seller: "seller1",
       status: "pending",
+      isNegotiable: true,
+      specifications: {
+        Brand: "Apple",
+        Processor: "Apple M1",
+        Storage: "64GB Wi-Fi",
+        Color: "Starlight",
+      },
       views: 12,
       images: [
         "https://images.unsplash.com/photo-1544244015-0df4b3ffc6b0?w=800&q=80",
@@ -524,6 +661,12 @@ async function seed() {
       location: "Mirpur, Dhaka",
       seller: "seller2",
       status: "pending",
+      isNegotiable: true,
+      specifications: {
+        Weight: "20kg Pair (Adjustable)",
+        Material: "Rubber-Coated Iron",
+        Included: "Steel Connector Rod",
+      },
       views: 8,
       images: [
         "https://images.unsplash.com/photo-1583454110551-21f2fa2afe61?w=800&q=80",
@@ -534,13 +677,20 @@ async function seed() {
     {
       title: "Samsung Galaxy Watch 6 Classic (47mm)",
       description:
-        "Rotating bezel stainless steel smartwatch with charger and extra silicone strap. Sold via Bodlo Stripe Checkout.",
+        "Rotating bezel stainless steel smartwatch with charger and extra silicone strap. Sold via Bodlo SSLCommerz Checkout.",
       price: 15500,
       categoryName: "Electronics",
       condition: "like-new",
       location: "Mirpur, Dhaka",
       seller: "seller1",
       status: "sold",
+      isNegotiable: false,
+      specifications: {
+        Brand: "Samsung",
+        Size: "47mm",
+        Color: "Silver Stainless",
+        Included: "Charger & extra strap",
+      },
       views: 305,
       images: [
         "https://cdn.21st.dev/assets/mirror/28/28e27275a891ec6d60870046a3c2031a521b4ca4c02ea8bdaf2bb29b5c7c713d.png",
@@ -565,6 +715,8 @@ async function seed() {
         sellerId: sellerMap[item.seller],
         status: item.status,
         isFeatured: Boolean(item.isFeatured),
+        isNegotiable: item.isNegotiable,
+        specifications: item.specifications,
         views: item.views,
       };
     })
@@ -603,8 +755,12 @@ async function seed() {
     orderId: deliveredOrder._id,
     transactionId: "BODLO_TXN_SEED_001",
     amount: soldListing.price,
-    method: "stripe",
+    method: "sslcommerz",
+    provider: "sslcommerz",
     status: "paid",
+    valId: "BODLO_VAL_SEED_001",
+    bankTranId: "BODLO_BANK_SEED_001",
+    cardType: "BKASH",
     gatewayResponse: {
       currency: "BDT",
       receiptNumber: "BODLO-RCPT-2026-0001",

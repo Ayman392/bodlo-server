@@ -19,6 +19,8 @@ export interface IListing extends Document {
   sellerId: Types.ObjectId;
   status: ListingStatus;
   isFeatured: boolean;
+  isNegotiable: boolean;
+  specifications: Map<string, string>;
   views: number;
   createdAt: Date;
   updatedAt: Date;
@@ -73,6 +75,15 @@ const listingSchema = new Schema<IListing>(
     isFeatured: {
       type: Boolean,
       default: false,
+    },
+    isNegotiable: {
+      type: Boolean,
+      default: false,
+    },
+    specifications: {
+      type: Map,
+      of: String,
+      default: {},
     },
     views: {
       type: Number,

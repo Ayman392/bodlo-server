@@ -10,7 +10,9 @@ export const verifyPaymentSessionSchema = z.object({
 });
 
 export const listPaymentsQuerySchema = z.object({
-  status: z.enum(["pending", "paid", "failed", "refunded"]).optional(),
+  status: z
+    .enum(["pending", "paid", "succeeded", "failed", "cancelled", "refunded"])
+    .optional(),
   method: z.string().trim().optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),

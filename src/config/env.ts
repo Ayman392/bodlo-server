@@ -3,6 +3,7 @@ import "dotenv/config";
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT) || 5000,
+  serverUrl: process.env.SERVER_URL || "http://localhost:5000",
   clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
   mongodbUri: process.env.MONGODB_URI || "",
   betterAuth: {
@@ -13,9 +14,10 @@ export const env = {
     clientId: process.env.GOOGLE_CLIENT_ID || "",
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
   },
-  stripe: {
-    secretKey: process.env.STRIPE_SECRET_KEY || "",
-    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET || "",
+  sslcommerz: {
+    storeId: process.env.SSLC_STORE_ID || "",
+    storePasswd: process.env.SSLC_STORE_PASSWD || "",
+    isLive: process.env.SSLC_IS_LIVE === "true",
   },
   gemini: {
     apiKey: process.env.GEMINI_API_KEY || "",
