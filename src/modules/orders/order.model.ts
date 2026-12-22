@@ -15,9 +15,12 @@ export interface IOrder extends Document {
   sellerId: Types.ObjectId;
   listingId: Types.ObjectId;
   amount: number;
+  currency: string;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
   shippingAddress: string;
+  phone?: string;
+  notes?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,6 +47,11 @@ const orderSchema = new Schema<IOrder>(
       required: true,
       min: 0,
     },
+    currency: {
+      type: String,
+      default: "BDT",
+      trim: true,
+    },
     status: {
       type: String,
       enum: [
@@ -64,6 +72,14 @@ const orderSchema = new Schema<IOrder>(
     shippingAddress: {
       type: String,
       required: true,
+      trim: true,
+    },
+    phone: {
+      type: String,
+      trim: true,
+    },
+    notes: {
+      type: String,
       trim: true,
     },
   },

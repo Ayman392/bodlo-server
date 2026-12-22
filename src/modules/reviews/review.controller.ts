@@ -28,11 +28,8 @@ export const createReview = catchAsync(async (req: Request, res: Response) => {
     );
   }
 
-  if (order.status !== "delivered") {
-    throw new AppError(
-      400,
-      "Reviews can only be submitted for delivered orders"
-    );
+  if (order.paymentStatus !== "paid" || order.status !== "delivered") {
+    throw new AppError(400, "You can only review delivered orders.");
   }
 
   const existingReview = await Review.exists({ orderId: order._id });
@@ -52,6 +49,8 @@ export const createReview = catchAsync(async (req: Request, res: Response) => {
   await createNotification({
     userId: order.sellerId,
     type: "new_review",
+    title: "New Review Received",
+    href: "/dashboard/seller",
     message: `You received a new ${rating}-star review on Bodlo!`,
   });
 
@@ -104,7 +103,8 @@ export const getSellerReviews = catchAsync(
 
     const summary = summaryAgg[0] ?? { averageRating: 0, totalReviews: 0 };
 
-    sendResponse(res, 200, {
+    res.status(200).json({
+      success: true,
       message: "Seller reviews fetched successfully",
       meta: {
         total,
@@ -113,6 +113,65 @@ export const getSellerReviews = catchAsync(
         limit,
         ...summary,
       },
+      stats: summary,
+      data: reviews,
+    });
+  }
+);
+
+export const getListingReviews = catchAsync(
+  async (req: Request, res: Response) => {
+    const listingId = String(req.params.listingId);
+    const { rating, page, limit } = listReviewsQuerySchema.parse(req.query);
+
+    const listingObjectId = new Types.ObjectId(listingId);
+    const filter: Record<string, unknown> = { listingId: listingObjectId };
+    if (rating !== undefined) {
+      filter.rating = rating;
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [reviews, total, summaryAgg] = await Promise.all([
+      Review.find(filter)
+        .populate("reviewerId", "name profileImage")
+        .populate("sellerId", "name businessName profileImage")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Review.countDocuments(filter),
+      Review.aggregate([
+        { $match: { listingId: listingObjectId } },
+        {
+          $group: {
+            _id: null,
+            averageRating: { $avg: "$rating" },
+            totalReviews: { $sum: 1 },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            averageRating: { $round: ["$averageRating", 2] },
+            totalReviews: 1,
+          },
+        },
+      ]),
+    ]);
+
+    const summary = summaryAgg[0] ?? { averageRating: 0, totalReviews: 0 };
+
+    res.status(200).json({
+      success: true,
+      message: "Listing reviews fetched successfully",
+      meta: {
+        total,
+        totalPages: Math.ceil(total / limit),
+        currentPage: page,
+        limit,
+      },
+      stats: summary,
       data: reviews,
     });
   }

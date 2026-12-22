@@ -11,14 +11,19 @@ export type PaymentRecordStatus =
 
 export interface IPayment extends Document {
   orderId: Types.ObjectId;
+  buyerId?: Types.ObjectId;
+  sellerId?: Types.ObjectId;
   transactionId: string;
+  receiptNumber?: string;
   amount: number;
+  currency: string;
   method: string;
   provider: PaymentProvider;
   status: PaymentRecordStatus;
   valId?: string;
   bankTranId?: string;
   cardType?: string;
+  paidAt?: Date;
   gatewayResponse?: Record<string, unknown>;
   createdAt: Date;
 }
@@ -30,16 +35,35 @@ const paymentSchema = new Schema<IPayment>(
       ref: "Order",
       required: true,
     },
+    buyerId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+    },
+    sellerId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+    },
     transactionId: {
       type: String,
       required: true,
       unique: true,
       trim: true,
     },
+    receiptNumber: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
     amount: {
       type: Number,
       required: true,
       min: 0,
+    },
+    currency: {
+      type: String,
+      default: "BDT",
+      trim: true,
     },
     method: {
       type: String,
@@ -68,6 +92,9 @@ const paymentSchema = new Schema<IPayment>(
     cardType: {
       type: String,
       trim: true,
+    },
+    paidAt: {
+      type: Date,
     },
     gatewayResponse: {
       type: Schema.Types.Mixed,

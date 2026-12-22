@@ -5,8 +5,16 @@ export const createCheckoutSessionSchema = z.object({
   orderId: objectIdSchema,
 });
 
+export const initSSLCommerzPaymentSchema = z.object({
+  orderId: objectIdSchema,
+});
+
 export const verifyPaymentSessionSchema = z.object({
   sessionId: z.string().trim().min(5, "Valid Stripe sessionId is required"),
+});
+
+export const paymentIdParamSchema = z.object({
+  id: z.string().trim().min(3, "Valid payment ID or transaction ID is required"),
 });
 
 export const listPaymentsQuerySchema = z.object({

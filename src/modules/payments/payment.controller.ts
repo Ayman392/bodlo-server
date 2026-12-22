@@ -1,6 +1,12 @@
+import crypto from "crypto";
 import type { Request, Response } from "express";
+import { Types } from "mongoose";
 import Stripe from "stripe";
 import { env } from "../../config/env.js";
+import {
+  initSSLCommerzSession,
+  validateSSLCommerzPayment,
+} from "../../services/sslcommerz.service.js";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
 import { sendOrderPaymentConfirmationEmails } from "../../utils/email.js";
@@ -359,12 +365,20 @@ export const getMyPayments = catchAsync(async (req: Request, res: Response) => {
     req.query
   );
 
-  const buyerOrders = await Order.find({ buyerId: req.user!.id })
+  const relatedOrders = await Order.find({
+    $or: [{ buyerId: req.user!.id }, { sellerId: req.user!.id }],
+  })
     .select("_id")
     .lean();
-  const orderIds = buyerOrders.map((o) => o._id);
+  const orderIds = relatedOrders.map((o) => o._id);
 
-  const filter: Record<string, unknown> = { orderId: { $in: orderIds } };
+  const filter: Record<string, unknown> = {
+    $or: [
+      { orderId: { $in: orderIds } },
+      { buyerId: req.user!.id },
+      { sellerId: req.user!.id },
+    ],
+  };
   if (status) filter.status = status;
   if (method) filter.method = method;
 
@@ -376,6 +390,7 @@ export const getMyPayments = catchAsync(async (req: Request, res: Response) => {
         path: "orderId",
         populate: [
           { path: "listingId", select: "title images price" },
+          { path: "buyerId", select: "name email" },
           { path: "sellerId", select: "name businessName" },
         ],
       })
@@ -397,6 +412,379 @@ export const getMyPayments = catchAsync(async (req: Request, res: Response) => {
     data: payments,
   });
 });
+
+/* ---------------- SSLCommerz Sandbox Workflow ---------------- */
+
+export async function finalizeVerifiedPayment(tranId: string, valId: string) {
+  const payment = await Payment.findOne({ transactionId: tranId });
+  if (!payment) {
+    throw new AppError(404, `Payment record not found for tran_id "${tranId}"`);
+  }
+
+  // Idempotency guard
+  if (payment.status === "succeeded" || payment.status === "paid") {
+    const order = await Order.findById(payment.orderId);
+    return { payment, order, alreadyProcessed: true };
+  }
+
+  const validation = await validateSSLCommerzPayment(valId);
+  const statusUpper = String(validation.status || "").toUpperCase();
+
+  if (statusUpper !== "VALID" && statusUpper !== "VALIDATED") {
+    throw new AppError(400, "SSLCommerz validation returned non-valid status");
+  }
+
+  if (validation.tran_id !== tranId) {
+    throw new AppError(400, "Transaction ID mismatch during SSLCommerz validation");
+  }
+
+  if (String(validation.currency || "").toUpperCase() !== "BDT") {
+    throw new AppError(400, "Payment currency mismatch (expected BDT)");
+  }
+
+  const validatedAmount = Number(validation.amount);
+  if (!Number.isFinite(validatedAmount) || Math.abs(validatedAmount - payment.amount) >= 1) {
+    throw new AppError(400, "Payment amount mismatch during SSLCommerz validation");
+  }
+
+  payment.status = "succeeded";
+  payment.valId = valId;
+  payment.bankTranId = validation.bank_tran_id;
+  payment.cardType = validation.card_type;
+  payment.paidAt = new Date();
+  payment.gatewayResponse = validation as Record<string, unknown>;
+  await payment.save();
+
+  const order = await Order.findById(payment.orderId);
+  if (order) {
+    order.paymentStatus = "paid";
+    if (order.status === "pending") {
+      order.status = "confirmed";
+    }
+    await order.save();
+
+    await Listing.updateOne(
+      { _id: order.listingId },
+      { $set: { status: "sold" } }
+    );
+
+    await Order.updateMany(
+      {
+        listingId: order.listingId,
+        _id: { $ne: order._id },
+        paymentStatus: "unpaid",
+      },
+      { $set: { status: "cancelled" } }
+    );
+
+    const [buyer, seller, listing] = await Promise.all([
+      User.findById(order.buyerId).select("name email").lean(),
+      User.findById(order.sellerId).select("name email").lean(),
+      Listing.findById(order.listingId).select("title").lean(),
+    ]);
+
+    const listingTitle = listing?.title ?? "your Bodlo item";
+
+    await Promise.all([
+      createNotification({
+        userId: order.buyerId,
+        type: "payment_confirmed",
+        title: "Payment Confirmed",
+        href: "/dashboard/user/orders",
+        message: `Your payment of ৳${payment.amount.toLocaleString("en-BD")} for "${listingTitle}" is confirmed.`,
+      }),
+      createNotification({
+        userId: order.sellerId,
+        type: "item_sold",
+        title: "Item Sold!",
+        href: "/dashboard/seller/orders",
+        message: `"${listingTitle}" has been sold and paid (৳${payment.amount.toLocaleString("en-BD")}). Please prepare to ship.`,
+      }),
+    ]);
+
+    if (buyer && seller) {
+      await sendOrderPaymentConfirmationEmails({
+        buyer: { name: buyer.name, email: buyer.email },
+        seller: { name: seller.name, email: seller.email },
+        orderId: order._id.toString(),
+        listingTitle,
+        amount: payment.amount,
+        transactionId: payment.transactionId,
+        shippingAddress: order.shippingAddress,
+      }).catch(() => undefined);
+    }
+  }
+
+  return { payment, order, alreadyProcessed: false };
+}
+
+export const initSSLCommerzPayment = catchAsync(
+  async (req: Request, res: Response) => {
+    const { orderId } = req.body as { orderId: string };
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      throw new AppError(404, "Order not found");
+    }
+
+    if (order.buyerId.toString() !== req.user!.id) {
+      throw new AppError(403, "Only the buyer of this order can pay for it");
+    }
+
+    const [listing, buyer, existingPaid] = await Promise.all([
+      Listing.findById(order.listingId).populate("categoryId", "name").lean(),
+      User.findById(order.buyerId).select("name email phone address location").lean(),
+      Payment.exists({
+        orderId: order._id,
+        status: { $in: ["succeeded", "paid"] },
+      }),
+    ]);
+
+    if (!listing) {
+      throw new AppError(404, "Associated listing not found");
+    }
+
+    if (order.paymentStatus === "paid" || existingPaid) {
+      throw new AppError(409, "This order has already been paid");
+    }
+
+    if (listing.status === "sold") {
+      throw new AppError(409, "This listing has already been sold");
+    }
+
+    const transactionId = `BODLO-${Date.now()}-${crypto
+      .randomBytes(4)
+      .toString("hex")
+      .toUpperCase()}`;
+    const receiptNumber = `RCPT-${Date.now()}-${crypto
+      .randomBytes(3)
+      .toString("hex")
+      .toUpperCase()}`;
+
+    const payment = await Payment.create({
+      orderId: order._id,
+      buyerId: order.buyerId,
+      sellerId: order.sellerId,
+      transactionId,
+      receiptNumber,
+      amount: order.amount,
+      currency: "BDT",
+      method: "sslcommerz",
+      provider: "sslcommerz",
+      status: "pending",
+    });
+
+    const categoryName =
+      typeof listing.categoryId === "object" &&
+      listing.categoryId &&
+      "name" in listing.categoryId
+        ? String((listing.categoryId as { name: string }).name)
+        : "Pre-Owned Goods";
+
+    const serverBase = env.serverUrl.replace(/\/$/, "");
+
+    const session = await initSSLCommerzSession({
+      totalAmount: order.amount,
+      transactionId,
+      productName: listing.title,
+      productCategory: categoryName,
+      customerName: buyer?.name || req.user!.name,
+      customerEmail: buyer?.email || req.user!.email,
+      customerAddress: order.shippingAddress,
+      customerCity: buyer?.location || "Dhaka",
+      customerPhone: order.phone || buyer?.phone || "01700000000",
+      successUrl: `${serverBase}/api/payments/success`,
+      failUrl: `${serverBase}/api/payments/fail`,
+      cancelUrl: `${serverBase}/api/payments/cancel`,
+      ipnUrl: `${serverBase}/api/payments/ipn`,
+    });
+
+    sendResponse(res, 200, {
+      message: "SSLCommerz payment session created",
+      data: {
+        gatewayUrl: session.gatewayUrl,
+        transactionId,
+        paymentId: payment._id.toString(),
+        receiptNumber,
+      },
+    });
+  }
+);
+
+export const handleSSLCommerzSuccess = catchAsync(
+  async (req: Request, res: Response) => {
+    const tranId = String(req.body?.tran_id || "");
+    const valId = String(req.body?.val_id || "");
+    const clientBase = env.clientUrl.replace(/\/$/, "");
+
+    if (!tranId || !valId) {
+      res.redirect(302, `${clientBase}/payment/fail?reason=missing_params`);
+      return;
+    }
+
+    try {
+      const { payment } = await finalizeVerifiedPayment(tranId, valId);
+      res.redirect(
+        302,
+        `${clientBase}/payment/success?tranId=${encodeURIComponent(
+          tranId
+        )}&orderId=${encodeURIComponent(payment.orderId.toString())}`
+      );
+    } catch {
+      res.redirect(
+        302,
+        `${clientBase}/payment/fail?reason=verification_failed`
+      );
+    }
+  }
+);
+
+export const handleSSLCommerzFail = catchAsync(
+  async (req: Request, res: Response) => {
+    const tranId = String(req.body?.tran_id || "");
+    const clientBase = env.clientUrl.replace(/\/$/, "");
+
+    if (tranId) {
+      const payment = await Payment.findOne({ transactionId: tranId });
+      if (
+        payment &&
+        payment.status !== "succeeded" &&
+        payment.status !== "paid"
+      ) {
+        payment.status = "failed";
+        payment.gatewayResponse = (req.body ?? {}) as Record<string, unknown>;
+        await payment.save();
+
+        await Order.updateOne(
+          { _id: payment.orderId, paymentStatus: { $ne: "paid" } },
+          { $set: { paymentStatus: "failed" } }
+        );
+      }
+    }
+
+    res.redirect(
+      302,
+      `${clientBase}/payment/fail${
+        tranId ? `?tranId=${encodeURIComponent(tranId)}` : ""
+      }`
+    );
+  }
+);
+
+export const handleSSLCommerzCancel = catchAsync(
+  async (req: Request, res: Response) => {
+    const tranId = String(req.body?.tran_id || "");
+    const clientBase = env.clientUrl.replace(/\/$/, "");
+
+    if (tranId) {
+      await Payment.updateOne(
+        { transactionId: tranId, status: "pending" },
+        { $set: { status: "cancelled" } }
+      );
+    }
+
+    res.redirect(
+      302,
+      `${clientBase}/payment/cancel${
+        tranId ? `?tranId=${encodeURIComponent(tranId)}` : ""
+      }`
+    );
+  }
+);
+
+export const handleSSLCommerzIpn = catchAsync(
+  async (req: Request, res: Response) => {
+    const tranId = String(req.body?.tran_id || "");
+    const valId = String(req.body?.val_id || "");
+
+    if (tranId && valId) {
+      await finalizeVerifiedPayment(tranId, valId).catch(() => undefined);
+    }
+
+    res.status(200).json({ received: true });
+  }
+);
+
+export const getPaymentReceipt = catchAsync(
+  async (req: Request, res: Response) => {
+    const idParam = String(req.params.id);
+
+    const query = Types.ObjectId.isValid(idParam)
+      ? { _id: idParam }
+      : { transactionId: idParam };
+
+    const payment = await Payment.findOne(query)
+      .populate({
+        path: "orderId",
+        populate: [
+          { path: "listingId", select: "title images price condition location" },
+          { path: "buyerId", select: "name email phone address location" },
+          {
+            path: "sellerId",
+            select: "name email businessName phone address location",
+          },
+        ],
+      })
+      .lean();
+
+    if (!payment) {
+      throw new AppError(404, "Payment receipt not found");
+    }
+
+    const orderDoc = payment.orderId as unknown as {
+      _id: Types.ObjectId;
+      buyerId?: { _id: Types.ObjectId; name?: string; email?: string; phone?: string; address?: string; location?: string };
+      sellerId?: { _id: Types.ObjectId; name?: string; email?: string; businessName?: string; phone?: string; location?: string };
+      listingId?: { _id: Types.ObjectId; title?: string; images?: string[]; price?: number; condition?: string; location?: string };
+      amount: number;
+      currency?: string;
+      status: string;
+      paymentStatus: string;
+      shippingAddress: string;
+      createdAt: Date;
+    } | null;
+
+    const buyerIdStr = orderDoc?.buyerId?._id?.toString() || payment.buyerId?.toString();
+    const sellerIdStr = orderDoc?.sellerId?._id?.toString() || payment.sellerId?.toString();
+
+    const isAuthorized =
+      req.user!.role === "admin" ||
+      buyerIdStr === req.user!.id ||
+      sellerIdStr === req.user!.id;
+
+    if (!isAuthorized) {
+      throw new AppError(403, "You are not authorized to view this receipt");
+    }
+
+    sendResponse(res, 200, {
+      message: "Payment receipt fetched successfully",
+      data: {
+        receiptNumber: payment.receiptNumber || payment.transactionId,
+        transactionId: payment.transactionId,
+        provider: payment.provider || payment.method,
+        cardType: payment.cardType || null,
+        bankTranId: payment.bankTranId || null,
+        amount: payment.amount,
+        currency: payment.currency || "BDT",
+        status: payment.status,
+        paidAt: payment.paidAt || payment.createdAt,
+        buyer: orderDoc?.buyerId ?? null,
+        seller: orderDoc?.sellerId ?? null,
+        listing: orderDoc?.listingId ?? null,
+        order: orderDoc
+          ? {
+              _id: orderDoc._id,
+              amount: orderDoc.amount,
+              status: orderDoc.status,
+              paymentStatus: orderDoc.paymentStatus,
+              shippingAddress: orderDoc.shippingAddress,
+              createdAt: orderDoc.createdAt,
+            }
+          : null,
+      },
+    });
+  }
+);
 
 export const getAdminPayments = catchAsync(
   async (req: Request, res: Response) => {

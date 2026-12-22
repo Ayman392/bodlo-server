@@ -35,12 +35,20 @@ router.post(
   createOrder
 );
 
-// Role-scoped order lists
+// Role-scoped order lists (static routes registered before /:id)
 router.get(
   "/buyer",
   verifyAuth,
   validateRequest({ query: listOrdersQuerySchema }),
   getBuyerOrders
+);
+
+router.get(
+  "/seller",
+  verifyAuth,
+  requireApprovedSeller,
+  validateRequest({ query: listOrdersQuerySchema }),
+  getSellerSalesOrders
 );
 
 router.get(
@@ -57,6 +65,14 @@ router.get(
   requireApprovedSeller,
   validateRequest({ query: listOrdersQuerySchema }),
   getSellerPurchaseOrders
+);
+
+router.get(
+  "/admin/all",
+  verifyAuth,
+  requireRole("admin"),
+  validateRequest({ query: listOrdersQuerySchema }),
+  getAdminOrders
 );
 
 router.get(

@@ -9,12 +9,20 @@ export const createReviewSchema = z
       .int("Rating must be a whole number")
       .min(1, "Rating must be between 1 and 5")
       .max(5, "Rating must be between 1 and 5"),
-    comment: z.string().trim().max(1000).optional(),
+    comment: z
+      .string()
+      .trim()
+      .min(3, "Review comment must be at least 3 characters")
+      .max(1000),
   })
   .strict();
 
 export const sellerIdParamSchema = z.object({
   sellerId: objectIdSchema,
+});
+
+export const listingIdParamSchema = z.object({
+  listingId: objectIdSchema,
 });
 
 export const reviewIdParamSchema = z.object({

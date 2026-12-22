@@ -5,29 +5,45 @@ import {
   createCheckoutSession,
   getAdminPayments,
   getMyPayments,
+  getPaymentReceipt,
+  handleSSLCommerzCancel,
+  handleSSLCommerzFail,
+  handleSSLCommerzIpn,
+  handleSSLCommerzSuccess,
   handleStripeWebhook,
+  initSSLCommerzPayment,
   verifyPaymentSession,
 } from "./payment.controller.js";
 import {
   createCheckoutSessionSchema,
+  initSSLCommerzPaymentSchema,
   listPaymentsQuerySchema,
+  paymentIdParamSchema,
   verifyPaymentSessionSchema,
 } from "./payment.validation.js";
 
 const router = Router();
 
-// Stripe Webhook (authenticated via Stripe-Signature header + rawBody)
-router.post("/webhook", handleStripeWebhook);
+// Static SSLCommerz Sandbox routes (registered before /:id/receipt)
+router.post(
+  "/init",
+  verifyAuth,
+  validateRequest({ body: initSSLCommerzPaymentSchema }),
+  initSSLCommerzPayment
+);
+router.post("/success", handleSSLCommerzSuccess);
+router.post("/fail", handleSSLCommerzFail);
+router.post("/cancel", handleSSLCommerzCancel);
+router.post("/ipn", handleSSLCommerzIpn);
 
-// Buyer creates Stripe Checkout Session for an unpaid order
+// Legacy Stripe endpoints (retained for compatibility)
+router.post("/webhook", handleStripeWebhook);
 router.post(
   "/create-checkout-session",
   verifyAuth,
   validateRequest({ body: createCheckoutSessionSchema }),
   createCheckoutSession
 );
-
-// Server-side verification fallback/confirmation using Stripe session ID
 router.post(
   "/verify-session",
   verifyAuth,
@@ -35,7 +51,7 @@ router.post(
   verifyPaymentSession
 );
 
-// Buyer payment history
+// User payment history (buyer or seller)
 router.get(
   "/my",
   verifyAuth,
@@ -50,6 +66,14 @@ router.get(
   requireRole("admin"),
   validateRequest({ query: listPaymentsQuerySchema }),
   getAdminPayments
+);
+
+// Structured payment receipt JSON (buyer, seller, or admin)
+router.get(
+  "/:id/receipt",
+  verifyAuth,
+  validateRequest({ params: paymentIdParamSchema }),
+  getPaymentReceipt
 );
 
 export const paymentRoutes = router;

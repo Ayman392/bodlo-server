@@ -12,10 +12,16 @@ import { listOrdersQuerySchema } from "./order.validation.js";
 
 export const createOrder = catchAsync(async (req: Request, res: Response) => {
   const buyerId = req.user!.id;
-  const { listingId, shippingAddress } = req.body as {
-    listingId: string;
-    shippingAddress: string;
-  };
+  const { listingId, shippingAddress, deliveryAddress, phone, notes } =
+    req.body as {
+      listingId: string;
+      shippingAddress?: string;
+      deliveryAddress?: string;
+      phone?: string;
+      notes?: string;
+    };
+
+  const resolvedAddress = (shippingAddress || deliveryAddress || "").trim();
 
   // Retrieve listing directly from MongoDB — never trust client-provided price
   const listing = await Listing.findById(listingId);
@@ -48,9 +54,12 @@ export const createOrder = catchAsync(async (req: Request, res: Response) => {
     sellerId: listing.sellerId,
     listingId: listing._id,
     amount: listing.price,
+    currency: "BDT",
     status: "pending",
     paymentStatus: "unpaid",
-    shippingAddress,
+    shippingAddress: resolvedAddress,
+    phone,
+    notes,
   });
 
   sendResponse(res, 201, {
@@ -63,12 +72,12 @@ async function queryPaginatedOrders(
   req: Request,
   baseFilter: Record<string, unknown>
 ) {
-  const { status, paymentStatus, page, limit } = listOrdersQuerySchema.parse(
-    req.query
-  );
+  const { status, orderStatus, paymentStatus, page, limit } =
+    listOrdersQuerySchema.parse(req.query);
 
   const filter: Record<string, unknown> = { ...baseFilter };
-  if (status) filter.status = status;
+  const resolvedStatus = status || orderStatus;
+  if (resolvedStatus) filter.status = resolvedStatus;
   if (paymentStatus) filter.paymentStatus = paymentStatus;
 
   const skip = (page - 1) * limit;
@@ -76,8 +85,11 @@ async function queryPaginatedOrders(
   const [orders, total] = await Promise.all([
     Order.find(filter)
       .populate("listingId", "title images price condition location status")
-      .populate("buyerId", "name email profileImage phone address")
-      .populate("sellerId", "name email businessName profileImage phone")
+      .populate("buyerId", "name email profileImage phone address location")
+      .populate(
+        "sellerId",
+        "name email businessName profileImage phone location"
+      )
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
@@ -226,6 +238,8 @@ async function markOrderShippedInternal(orderId: string, sellerUserId: string) {
   await createNotification({
     userId: order.buyerId,
     type: "order_shipped",
+    title: "Order Shipped",
+    href: "/dashboard/user/orders",
     message: `Your order for "${listingTitle}" has been shipped by the seller.`,
   });
 
@@ -424,48 +438,167 @@ export const updateOrderStatusAdmin = catchAsync(
 export const updateOrderStatusByRole = catchAsync(
   async (req: Request, res: Response) => {
     const orderId = String(req.params.id);
-    const { status, reason } = req.body as {
-      status: "shipped" | "delivered" | "cancelled" | "refunded";
+    const body = req.body as {
+      status?: "confirmed" | "shipped" | "delivered" | "cancelled" | "refunded";
+      orderStatus?: "confirmed" | "shipped" | "delivered" | "cancelled" | "refunded";
       reason?: string;
     };
 
-    if (status === "shipped") {
-      if (
-        req.user!.role !== "seller" ||
-        req.user!.sellerStatus !== "approved"
-      ) {
-        throw new AppError(
-          403,
-          "Only an approved seller can mark an order as shipped"
-        );
+    const targetStatus = body.orderStatus || body.status;
+    if (!targetStatus) {
+      throw new AppError(400, "Target order status is required");
+    }
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      throw new AppError(404, "Order not found");
+    }
+
+    const isAdmin = req.user!.role === "admin";
+    const isBuyer = order.buyerId.toString() === req.user!.id;
+    const isSeller = order.sellerId.toString() === req.user!.id;
+
+    // Refund is admin-only
+    if (targetStatus === "refunded") {
+      if (!isAdmin) {
+        throw new AppError(403, "Only administrators can refund orders");
       }
-      const order = await markOrderShippedInternal(orderId, req.user!.id);
+      const updated = await adminUpdateOrderStatusInternal(
+        orderId,
+        "refunded",
+        body.reason
+      );
       sendResponse(res, 200, {
-        message: "Order marked as shipped",
-        data: order,
+        message: "Order marked as refunded",
+        data: updated,
       });
       return;
     }
 
-    if (status === "delivered") {
-      const order = await markOrderDeliveredInternal(orderId, req.user!.id);
-      sendResponse(res, 200, {
-        message: "Order marked as delivered",
-        data: order,
-      });
-      return;
-    }
+    // Buyer permissions: cancel unpaid pending orders, or confirm delivery of shipped orders
+    if (isBuyer && !isAdmin && !isSeller) {
+      if (targetStatus === "cancelled") {
+        if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+          throw new AppError(
+            400,
+            "Buyers can only cancel unpaid pending orders"
+          );
+        }
+        order.status = "cancelled";
+        await order.save();
+        sendResponse(res, 200, {
+          message: "Order cancelled successfully",
+          data: order,
+        });
+        return;
+      }
 
-    if (req.user!.role !== "admin") {
+      if (targetStatus === "delivered") {
+        const updated = await markOrderDeliveredInternal(orderId, req.user!.id);
+        sendResponse(res, 200, {
+          message: "Order marked as delivered",
+          data: updated,
+        });
+        return;
+      }
+
       throw new AppError(
         403,
-        "Only administrators can cancel or refund orders"
+        "Buyers can only cancel unpaid pending orders or confirm delivery"
       );
     }
 
-    const order = await adminUpdateOrderStatusInternal(orderId, status, reason);
+    // Seller or Admin transitions
+    if (!isAdmin && !isSeller) {
+      throw new AppError(403, "You are not authorized to update this order");
+    }
+
+    if (
+      (targetStatus === "shipped" || targetStatus === "delivered") &&
+      order.paymentStatus !== "paid"
+    ) {
+      throw new AppError(
+        400,
+        `Cannot mark order as "${targetStatus}" before payment is completed`
+      );
+    }
+
+    if (targetStatus === "shipped") {
+      const updated = isAdmin
+        ? await (async () => {
+            order.status = "shipped";
+            await order.save();
+            await createNotification({
+              userId: order.buyerId,
+              type: "order_shipped",
+              title: "Order Shipped",
+              href: "/dashboard/user/orders",
+              message: "Your Bodlo order has been shipped.",
+            });
+            return order;
+          })()
+        : await markOrderShippedInternal(orderId, req.user!.id);
+
+      sendResponse(res, 200, {
+        message: "Order marked as shipped",
+        data: updated,
+      });
+      return;
+    }
+
+    if (targetStatus === "cancelled") {
+      if (isAdmin) {
+        const updated = await adminUpdateOrderStatusInternal(
+          orderId,
+          "cancelled",
+          body.reason
+        );
+        sendResponse(res, 200, {
+          message: "Order marked as cancelled",
+          data: updated,
+        });
+        return;
+      }
+
+      order.status = "cancelled";
+      await order.save();
+      await Listing.updateOne(
+        { _id: order.listingId, status: "sold" },
+        { $set: { status: "approved" } }
+      );
+      await createNotification({
+        userId: order.buyerId,
+        type: "order_cancelled",
+        title: "Order Cancelled",
+        href: "/dashboard/user/orders",
+        message: `Your order has been cancelled by the seller.${body.reason ? ` Reason: ${body.reason}` : ""}`,
+      });
+      sendResponse(res, 200, {
+        message: "Order cancelled successfully",
+        data: order,
+      });
+      return;
+    }
+
+    // confirmed or delivered by seller/admin
+    order.status = targetStatus;
+    await order.save();
+
+    const titleMap: Record<string, string> = {
+      confirmed: "Order Confirmed",
+      delivered: "Order Delivered",
+    };
+
+    await createNotification({
+      userId: order.buyerId,
+      type: `order_${targetStatus}`,
+      title: titleMap[targetStatus] || "Order Updated",
+      href: "/dashboard/user/orders",
+      message: `Your order status has been updated to "${targetStatus}".`,
+    });
+
     sendResponse(res, 200, {
-      message: `Order marked as ${status}`,
+      message: `Order marked as ${targetStatus}`,
       data: order,
     });
   }

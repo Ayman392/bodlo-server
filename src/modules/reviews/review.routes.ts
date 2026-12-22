@@ -4,12 +4,14 @@ import { validateRequest } from "../../middlewares/validateRequest.js";
 import {
   createReview,
   deleteReviewAdmin,
+  getListingReviews,
   getMyReviews,
   getSellerReviews,
   listReviewsAdmin,
 } from "./review.controller.js";
 import {
   createReviewSchema,
+  listingIdParamSchema,
   listReviewsQuerySchema,
   reviewIdParamSchema,
   sellerIdParamSchema,
@@ -41,6 +43,16 @@ router.get(
     query: listReviewsQuerySchema,
   }),
   getSellerReviews
+);
+
+// Public listing reviews + average rating summary
+router.get(
+  "/listing/:listingId",
+  validateRequest({
+    params: listingIdParamSchema,
+    query: listReviewsQuerySchema,
+  }),
+  getListingReviews
 );
 
 // Admin moderation
