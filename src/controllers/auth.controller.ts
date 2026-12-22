@@ -22,7 +22,9 @@ const registerSchema = z.object({
   password: z
     .string()
     .min(6, "Password must be at least 6 characters")
-    .max(128),
+    .max(128)
+    .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
+    .regex(/[a-z]/, "Password must contain at least one lowercase letter"),
   phone: z.string().trim().max(30).optional(),
   location: z.string().trim().max(200).optional(),
   address: z.string().trim().max(300).optional(),

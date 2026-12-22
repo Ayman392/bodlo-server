@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { requireRole, verifyAuth } from "../../middlewares/auth.middleware.js";
 import { validateRequest } from "../../middlewares/validateRequest.js";
+import { deleteCategoryAdmin } from "../categories/category.controller.js";
+import { categoryIdParamSchema } from "../categories/category.validation.js";
 import {
   deleteAdminReview,
   getAdminReviews,
@@ -69,6 +71,13 @@ router.delete(
   "/reviews/:id",
   validateRequest({ params: adminReviewIdParamSchema }),
   deleteAdminReview
+);
+
+// Category deletion guard alias (matches DELETE /api/categories/:id)
+router.delete(
+  "/categories/:id",
+  validateRequest({ params: categoryIdParamSchema }),
+  deleteCategoryAdmin
 );
 
 export const adminRoutes = router;
