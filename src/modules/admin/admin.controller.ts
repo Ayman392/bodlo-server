@@ -47,7 +47,9 @@ export const getAdminUsers = catchAsync(
 
     const [users, total] = await Promise.all([
       User.find(filter)
-        .select("-password")
+        .select(
+          "name email profileImage phone address location role sellerStatus businessName isVerified isBanned createdAt"
+        )
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
@@ -100,19 +102,24 @@ export const getAdminUserOrders = catchAsync(
   async (req: Request, res: Response) => {
     const userId = String(req.params.id);
 
-    const exists = await User.exists({ _id: userId });
+    const [exists, orders] = await Promise.all([
+      User.exists({ _id: userId }),
+      Order.find({
+        $or: [{ buyerId: userId }, { sellerId: userId }],
+      })
+        .select(
+          "_id buyerId sellerId listingId amount currency status paymentStatus createdAt"
+        )
+        .populate("listingId", "title images price")
+        .populate("buyerId", "name email")
+        .populate("sellerId", "name email businessName")
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
     if (!exists) {
       throw new AppError(404, "User not found");
     }
-
-    const orders = await Order.find({
-      $or: [{ buyerId: userId }, { sellerId: userId }],
-    })
-      .populate("listingId", "title images price")
-      .populate("buyerId", "name email")
-      .populate("sellerId", "name email businessName")
-      .sort({ createdAt: -1 })
-      .lean();
 
     sendResponse(res, 200, {
       message: "User orders fetched successfully",
@@ -237,6 +244,9 @@ export const getAdminTransactions = catchAsync(
 
     const [payments, total, summaryAgg] = await Promise.all([
       Payment.find(filter)
+        .select(
+          "_id orderId buyerId sellerId transactionId receiptNumber amount currency method provider status cardType paidAt createdAt"
+        )
         .populate("buyerId", "name email")
         .populate("sellerId", "name email businessName")
         .populate({
@@ -343,6 +353,7 @@ export const getAdminReviews = catchAsync(
 
     const [reviews, total] = await Promise.all([
       Review.find(filter)
+        .select("_id orderId reviewerId sellerId listingId rating comment createdAt")
         .populate("reviewerId", "name email profileImage")
         .populate("sellerId", "name email businessName")
         .populate("listingId", "title price")

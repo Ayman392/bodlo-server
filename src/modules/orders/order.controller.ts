@@ -84,6 +84,9 @@ async function queryPaginatedOrders(
 
   const [orders, total] = await Promise.all([
     Order.find(filter)
+      .select(
+        "_id buyerId sellerId listingId amount currency status paymentStatus shippingAddress phone notes createdAt updatedAt"
+      )
       .populate("listingId", "title images price condition location status")
       .populate("buyerId", "name email profileImage phone address location")
       .populate(
@@ -165,11 +168,14 @@ export const getAdminOrders = catchAsync(
 export const getOrderById = catchAsync(async (req: Request, res: Response) => {
   const id = String(req.params.id);
 
-  const order = await Order.findById(id)
-    .populate("listingId", "title images price condition location status")
-    .populate("buyerId", "name email profileImage phone address")
-    .populate("sellerId", "name email businessName profileImage phone")
-    .lean();
+  const [order, payment] = await Promise.all([
+    Order.findById(id)
+      .populate("listingId", "title images price condition location status")
+      .populate("buyerId", "name email profileImage phone address")
+      .populate("sellerId", "name email businessName profileImage phone")
+      .lean(),
+    Payment.findOne({ orderId: id }).select("-gatewayResponse").lean(),
+  ]);
 
   if (!order) {
     throw new AppError(404, "Order not found");
@@ -192,8 +198,6 @@ export const getOrderById = catchAsync(async (req: Request, res: Response) => {
   if (!isAuthorized) {
     throw new AppError(403, "You are not authorized to view this order");
   }
-
-  const payment = await Payment.findOne({ orderId: order._id }).lean();
 
   sendResponse(res, 200, {
     message: "Order fetched successfully",

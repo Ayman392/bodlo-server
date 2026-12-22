@@ -64,8 +64,11 @@ export const getAllCategoriesAdmin = catchAsync(
       {
         $lookup: {
           from: "listings",
-          localField: "_id",
-          foreignField: "categoryId",
+          let: { catId: "$_id" },
+          pipeline: [
+            { $match: { $expr: { $eq: ["$categoryId", "$$catId"] } } },
+            { $project: { _id: 1 } },
+          ],
           as: "listings",
         },
       },

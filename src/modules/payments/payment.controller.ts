@@ -390,6 +390,7 @@ export const getMyPayments = catchAsync(async (req: Request, res: Response) => {
 
   const [payments, total] = await Promise.all([
     Payment.find(filter)
+      .select("-gatewayResponse")
       .populate({
         path: "orderId",
         populate: [
@@ -808,6 +809,7 @@ export const getAdminPayments = catchAsync(
 
     const [payments, total] = await Promise.all([
       Payment.find(filter)
+        .select("-gatewayResponse")
         .populate({
           path: "orderId",
           populate: [
