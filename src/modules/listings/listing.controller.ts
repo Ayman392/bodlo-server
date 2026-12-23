@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import { Types, type SortOrder } from "mongoose";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
@@ -11,7 +12,6 @@ import {
   createNotification,
 } from "../../utils/notification.js";
 import { escapeRegex } from "../../utils/regex.js";
-import { AUTH_COOKIE_NAME, verifyJwtToken } from "../../utils/jwt.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { Category } from "../categories/category.model.js";
 import { toSlug } from "../categories/category.controller.js";
@@ -45,28 +45,54 @@ function buildSortStage(
   }
 }
 
-async function resolveOptionalUser(req: Request) {
-  const cookieToken =
-    typeof req.cookies?.[AUTH_COOKIE_NAME] === "string"
-      ? req.cookies[AUTH_COOKIE_NAME]
-      : null;
-  const authHeader = req.headers.authorization;
-  const bearerToken =
-    authHeader && authHeader.toLowerCase().startsWith("bearer ")
-      ? authHeader.slice(7).trim()
-      : null;
+const CLIENT_BASE_URL = (
+  process.env.BETTER_AUTH_URL ||
+  process.env.CLIENT_URL ||
+  process.env.FRONTEND_URL ||
+  "http://localhost:3000"
+).replace(/\/$/, "");
 
-  for (const token of [cookieToken, bearerToken]) {
-    if (!token) continue;
-    const payload = verifyJwtToken(token);
-    const userId = payload?.sub || payload?.userId;
-    if (userId && Types.ObjectId.isValid(userId)) {
-      const user = await User.findById(userId).select("_id role").lean();
-      if (user) {
-        return { id: user._id.toString(), role: user.role };
-      }
+const JWKS = createRemoteJWKSet(
+  new URL(`${CLIENT_BASE_URL}/api/auth/jwks`)
+);
+
+async function resolveOptionalUser(req: Request) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader) return null;
+  const [scheme, bearerToken] = authHeader.split(" ");
+  if (scheme?.toLowerCase() !== "bearer" || !bearerToken) return null;
+
+  try {
+    const { payload } = await jwtVerify(bearerToken.trim(), JWKS, {
+      issuer: CLIENT_BASE_URL,
+      audience: CLIENT_BASE_URL,
+    });
+
+    const userId =
+      typeof payload.sub === "string"
+        ? payload.sub
+        : typeof payload.id === "string"
+          ? payload.id
+          : null;
+    const email = typeof payload.email === "string" ? payload.email : null;
+
+    const user =
+      (userId && Types.ObjectId.isValid(userId)
+        ? await User.findById(userId).select("_id role").lean()
+        : null) ??
+      (email
+        ? await User.findOne({ email: email.toLowerCase() })
+            .select("_id role")
+            .lean()
+        : null);
+
+    if (user) {
+      return { id: user._id.toString(), role: user.role };
     }
+  } catch {
+    return null;
   }
+
   return null;
 }
 

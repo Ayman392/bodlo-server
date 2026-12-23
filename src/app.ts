@@ -1,16 +1,13 @@
-import { toNodeHandler } from "better-auth/node";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import morgan from "morgan";
-import { getAuth } from "./config/auth.js";
 import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import { notFound } from "./middlewares/notFound.js";
 import { apiRoutes } from "./modules/index.js";
-import { authRoutes } from "./routes/auth.routes.js";
 
 export const app: Express = express();
 
@@ -33,33 +30,6 @@ app.use(cookieParser());
 if (env.nodeEnv !== "test") {
   app.use(morgan("dev"));
 }
-
-// Custom JWT auth routes (register/login/logout/me) before BetterAuth catch-all
-app.use(
-  "/api/auth",
-  async (_req, _res, next) => {
-    try {
-      if (env.mongodbUri) {
-        await connectDB();
-      }
-      next();
-    } catch (error) {
-      next(error);
-    }
-  },
-  authRoutes
-);
-
-// Mount BetterAuth before express.json() so the request body stream stays intact
-app.all("/api/auth/{*splat}", async (req, res, next) => {
-  try {
-    await connectDB();
-    const handler = toNodeHandler(getAuth());
-    await handler(req, res);
-  } catch (error) {
-    next(error);
-  }
-});
 
 app.use(
   express.json({
