@@ -1,19 +1,23 @@
 import type { Request, Response } from "express";
-import type { Types } from "mongoose";
+import { Types } from "mongoose";
 import { AppError } from "../../utils/AppError.js";
 import { catchAsync } from "../../utils/catchAsync.js";
 import { sendBodloEmail } from "../../utils/email.js";
 import { createNotification } from "../../utils/notification.js";
 import { escapeRegex } from "../../utils/regex.js";
 import { sendResponse } from "../../utils/sendResponse.js";
+import { Listing } from "../listings/listing.model.js";
 import { Order } from "../orders/order.model.js";
 import { Payment } from "../payments/payment.model.js";
 import { Review } from "../reviews/review.model.js";
+import { SellerApplication } from "../sellerApplications/sellerApplication.model.js";
 import { User } from "../users/user.model.js";
 import {
   adminListReviewsQuerySchema,
+  adminListSellersQuerySchema,
   adminListTransactionsQuerySchema,
   adminListUsersQuerySchema,
+  adminSellerDetailsQuerySchema,
 } from "./admin.validation.js";
 
 function escapeHtml(value: string): string {
@@ -103,6 +107,492 @@ export const getAdminUsers = catchAsync(
         limit,
       },
       data: enrichedUsers,
+    });
+  }
+);
+
+export const getAdminSellers = catchAsync(
+  async (req: Request, res: Response) => {
+    const { search, sellerStatus, status, page, limit } =
+      adminListSellersQuerySchema.parse(req.query);
+
+    const baseSellerMatch: Record<string, unknown> = {
+      $or: [
+        { role: "seller" },
+        { sellerStatus: { $in: ["pending", "approved", "rejected"] } },
+      ],
+    };
+
+    const conditions: Record<string, unknown>[] = [baseSellerMatch];
+
+    if (search) {
+      const regex = new RegExp(escapeRegex(search), "i");
+      conditions.push({
+        $or: [
+          { name: regex },
+          { email: regex },
+          { businessName: regex },
+          { phone: regex },
+          { location: regex },
+        ],
+      });
+    }
+
+    if (sellerStatus && sellerStatus !== "all") {
+      conditions.push({ sellerStatus });
+    }
+
+    if (status === "active") {
+      conditions.push({ isBanned: { $ne: true } });
+    } else if (status === "banned") {
+      conditions.push({ isBanned: true });
+    }
+
+    const filter =
+      conditions.length === 1 ? baseSellerMatch : { $and: conditions };
+
+    const skip = (page - 1) * limit;
+
+    const [sellers, total, summaryAgg] = await Promise.all([
+      User.find(filter)
+        .select(
+          "name email profileImage phone address location role sellerStatus businessName businessDescription isVerified isBanned createdAt"
+        )
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+      User.aggregate<{
+        totalSellers: number;
+        pendingCount: number;
+        approvedCount: number;
+        rejectedCount: number;
+        bannedCount: number;
+      }>([
+        { $match: baseSellerMatch },
+        {
+          $group: {
+            _id: null,
+            totalSellers: { $sum: 1 },
+            pendingCount: {
+              $sum: { $cond: [{ $eq: ["$sellerStatus", "pending"] }, 1, 0] },
+            },
+            approvedCount: {
+              $sum: { $cond: [{ $eq: ["$sellerStatus", "approved"] }, 1, 0] },
+            },
+            rejectedCount: {
+              $sum: { $cond: [{ $eq: ["$sellerStatus", "rejected"] }, 1, 0] },
+            },
+            bannedCount: {
+              $sum: { $cond: [{ $eq: ["$isBanned", true] }, 1, 0] },
+            },
+          },
+        },
+        { $project: { _id: 0 } },
+      ]),
+    ]);
+
+    const sellerIds = sellers.map((s) => s._id);
+
+    const [listingStatsAgg, salesStatsAgg, reviewStatsAgg, latestAppsAgg] =
+      sellerIds.length
+        ? await Promise.all([
+            Listing.aggregate<{
+              _id: Types.ObjectId;
+              totalListings: number;
+              activeListings: number;
+              pendingListings: number;
+              soldListings: number;
+              totalViews: number;
+            }>([
+              { $match: { sellerId: { $in: sellerIds } } },
+              {
+                $group: {
+                  _id: "$sellerId",
+                  totalListings: { $sum: 1 },
+                  activeListings: {
+                    $sum: {
+                      $cond: [
+                        { $in: ["$status", ["approved", "active"]] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  pendingListings: {
+                    $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+                  },
+                  soldListings: {
+                    $sum: { $cond: [{ $eq: ["$status", "sold"] }, 1, 0] },
+                  },
+                  totalViews: { $sum: { $ifNull: ["$views", 0] } },
+                },
+              },
+            ]),
+            Order.aggregate<{
+              _id: Types.ObjectId;
+              totalSalesOrders: number;
+              paidOrders: number;
+              deliveredOrders: number;
+              totalSalesAmount: number;
+            }>([
+              { $match: { sellerId: { $in: sellerIds } } },
+              {
+                $group: {
+                  _id: "$sellerId",
+                  totalSalesOrders: { $sum: 1 },
+                  paidOrders: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0],
+                    },
+                  },
+                  deliveredOrders: {
+                    $sum: {
+                      $cond: [{ $eq: ["$status", "delivered"] }, 1, 0],
+                    },
+                  },
+                  totalSalesAmount: {
+                    $sum: {
+                      $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$amount", 0],
+                    },
+                  },
+                },
+              },
+              {
+                $project: {
+                  totalSalesOrders: 1,
+                  paidOrders: 1,
+                  deliveredOrders: 1,
+                  totalSalesAmount: { $round: ["$totalSalesAmount", 2] },
+                },
+              },
+            ]),
+            Review.aggregate<{
+              _id: Types.ObjectId;
+              averageRating: number;
+              totalReviews: number;
+            }>([
+              { $match: { sellerId: { $in: sellerIds } } },
+              {
+                $group: {
+                  _id: "$sellerId",
+                  averageRating: { $avg: "$rating" },
+                  totalReviews: { $sum: 1 },
+                },
+              },
+              {
+                $project: {
+                  averageRating: { $round: ["$averageRating", 2] },
+                  totalReviews: 1,
+                },
+              },
+            ]),
+            SellerApplication.aggregate<{
+              _id: Types.ObjectId;
+              latestApplication: {
+                _id: Types.ObjectId;
+                businessName: string;
+                businessDescription: string;
+                nidOrDocument: string;
+                phone?: string;
+                address?: string;
+                reason?: string;
+                adminNote?: string;
+                status: "pending" | "approved" | "rejected";
+                reviewedAt?: Date;
+                createdAt: Date;
+              };
+            }>([
+              { $match: { userId: { $in: sellerIds } } },
+              { $sort: { createdAt: -1 } },
+              {
+                $group: {
+                  _id: "$userId",
+                  latestApplication: {
+                    $first: {
+                      _id: "$_id",
+                      businessName: "$businessName",
+                      businessDescription: "$businessDescription",
+                      nidOrDocument: "$nidOrDocument",
+                      phone: "$phone",
+                      address: "$address",
+                      reason: "$reason",
+                      adminNote: "$adminNote",
+                      status: "$status",
+                      reviewedAt: "$reviewedAt",
+                      createdAt: "$createdAt",
+                    },
+                  },
+                },
+              },
+            ]),
+          ])
+        : [[], [], [], []];
+
+    const listingStatsMap = new Map(
+      listingStatsAgg.map((entry) => [entry._id.toString(), entry])
+    );
+    const salesStatsMap = new Map(
+      salesStatsAgg.map((entry) => [entry._id.toString(), entry])
+    );
+    const reviewStatsMap = new Map(
+      reviewStatsAgg.map((entry) => [entry._id.toString(), entry])
+    );
+    const latestAppMap = new Map(
+      latestAppsAgg.map((entry) => [
+        entry._id.toString(),
+        entry.latestApplication,
+      ])
+    );
+
+    const enrichedSellers = sellers.map((seller) => {
+      const id = seller._id.toString();
+      const lStats = listingStatsMap.get(id);
+      const sStats = salesStatsMap.get(id);
+      const rStats = reviewStatsMap.get(id);
+
+      return {
+        ...seller,
+        totalListings: lStats?.totalListings ?? 0,
+        activeListings: lStats?.activeListings ?? 0,
+        pendingListings: lStats?.pendingListings ?? 0,
+        soldListings: lStats?.soldListings ?? 0,
+        totalViews: lStats?.totalViews ?? 0,
+        totalSalesOrders: sStats?.totalSalesOrders ?? 0,
+        paidOrders: sStats?.paidOrders ?? 0,
+        deliveredOrders: sStats?.deliveredOrders ?? 0,
+        totalSalesAmount: sStats?.totalSalesAmount ?? 0,
+        averageRating: rStats?.averageRating ?? 0,
+        totalReviews: rStats?.totalReviews ?? 0,
+        latestApplication: latestAppMap.get(id) ?? null,
+      };
+    });
+
+    const summary = summaryAgg[0] ?? {
+      totalSellers: 0,
+      pendingCount: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      bannedCount: 0,
+    };
+
+    sendResponse(res, 200, {
+      message: "Sellers fetched successfully",
+      meta: {
+        total,
+        totalPages: Math.ceil(total / limit),
+        currentPage: page,
+        limit,
+      },
+      data: {
+        sellers: enrichedSellers,
+        summary,
+      },
+    });
+  }
+);
+
+export const getAdminSellerDetails = catchAsync(
+  async (req: Request, res: Response) => {
+    const sellerId = String(req.params.id);
+    const sellerObjectId = new Types.ObjectId(sellerId);
+    const { listingsLimit, salesLimit } = adminSellerDetailsQuerySchema.parse(
+      req.query
+    );
+
+    const seller = await User.findById(sellerId).select("-password").lean();
+    if (!seller) {
+      throw new AppError(404, "Seller not found");
+    }
+
+    const [
+      applications,
+      listings,
+      sales,
+      listingStatsAgg,
+      salesStatsAgg,
+      reviewStatsAgg,
+    ] = await Promise.all([
+      SellerApplication.find({ userId: sellerId })
+        .populate("reviewedBy", "name email")
+        .sort({ createdAt: -1 })
+        .lean(),
+      Listing.find({ sellerId })
+        .select(
+          "_id title price currency condition location status isFeatured views images categoryId createdAt updatedAt"
+        )
+        .populate("categoryId", "name slug")
+        .sort({ createdAt: -1 })
+        .limit(listingsLimit)
+        .lean(),
+      Order.find({ sellerId })
+        .select(
+          "_id buyerId sellerId listingId amount currency status paymentStatus shippingAddress phone createdAt updatedAt"
+        )
+        .populate("listingId", "title images price status")
+        .populate("buyerId", "name email profileImage phone")
+        .sort({ createdAt: -1 })
+        .limit(salesLimit)
+        .lean(),
+      Listing.aggregate<{
+        totalListings: number;
+        activeListings: number;
+        pendingListings: number;
+        soldListings: number;
+        rejectedListings: number;
+        totalViews: number;
+      }>([
+        { $match: { sellerId: sellerObjectId } },
+        {
+          $group: {
+            _id: null,
+            totalListings: { $sum: 1 },
+            activeListings: {
+              $sum: {
+                $cond: [{ $in: ["$status", ["approved", "active"]] }, 1, 0],
+              },
+            },
+            pendingListings: {
+              $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+            },
+            soldListings: {
+              $sum: { $cond: [{ $eq: ["$status", "sold"] }, 1, 0] },
+            },
+            rejectedListings: {
+              $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] },
+            },
+            totalViews: { $sum: { $ifNull: ["$views", 0] } },
+          },
+        },
+        { $project: { _id: 0 } },
+      ]),
+      Order.aggregate<{
+        totalSalesOrders: number;
+        paidOrders: number;
+        pendingShipments: number;
+        shippedOrders: number;
+        deliveredOrders: number;
+        cancelledOrRefundedOrders: number;
+        totalSalesAmount: number;
+      }>([
+        { $match: { sellerId: sellerObjectId } },
+        {
+          $group: {
+            _id: null,
+            totalSalesOrders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0] },
+            },
+            pendingShipments: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ["$paymentStatus", "paid"] },
+                      { $eq: ["$status", "confirmed"] },
+                    ],
+                  },
+                  1,
+                  0,
+                ],
+              },
+            },
+            shippedOrders: {
+              $sum: { $cond: [{ $eq: ["$status", "shipped"] }, 1, 0] },
+            },
+            deliveredOrders: {
+              $sum: { $cond: [{ $eq: ["$status", "delivered"] }, 1, 0] },
+            },
+            cancelledOrRefundedOrders: {
+              $sum: {
+                $cond: [
+                  { $in: ["$status", ["cancelled", "refunded"]] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            totalSalesAmount: {
+              $sum: {
+                $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$amount", 0],
+              },
+            },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            totalSalesOrders: 1,
+            paidOrders: 1,
+            pendingShipments: 1,
+            shippedOrders: 1,
+            deliveredOrders: 1,
+            cancelledOrRefundedOrders: 1,
+            totalSalesAmount: { $round: ["$totalSalesAmount", 2] },
+          },
+        },
+      ]),
+      Review.aggregate<{
+        averageRating: number;
+        totalReviews: number;
+      }>([
+        { $match: { sellerId: sellerObjectId } },
+        {
+          $group: {
+            _id: null,
+            averageRating: { $avg: "$rating" },
+            totalReviews: { $sum: 1 },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            averageRating: { $round: ["$averageRating", 2] },
+            totalReviews: 1,
+          },
+        },
+      ]),
+    ]);
+
+    const listingStats = listingStatsAgg[0] ?? {
+      totalListings: 0,
+      activeListings: 0,
+      pendingListings: 0,
+      soldListings: 0,
+      rejectedListings: 0,
+      totalViews: 0,
+    };
+
+    const salesStats = salesStatsAgg[0] ?? {
+      totalSalesOrders: 0,
+      paidOrders: 0,
+      pendingShipments: 0,
+      shippedOrders: 0,
+      deliveredOrders: 0,
+      cancelledOrRefundedOrders: 0,
+      totalSalesAmount: 0,
+    };
+
+    const reviewStats = reviewStatsAgg[0] ?? {
+      averageRating: 0,
+      totalReviews: 0,
+    };
+
+    sendResponse(res, 200, {
+      message: "Seller details fetched successfully",
+      data: {
+        seller,
+        applications,
+        latestApplication: applications[0] ?? null,
+        stats: {
+          ...listingStats,
+          ...salesStats,
+          ...reviewStats,
+        },
+        listings,
+        sales,
+      },
     });
   }
 );
@@ -272,7 +762,8 @@ export const getAdminTransactions = catchAsync(
         .populate("sellerId", "name email businessName")
         .populate({
           path: "orderId",
-          select: "_id amount status paymentStatus createdAt buyerId sellerId listingId",
+          select:
+            "_id amount status paymentStatus createdAt buyerId sellerId listingId",
           populate: [
             { path: "buyerId", select: "name email" },
             { path: "sellerId", select: "name email businessName" },
@@ -388,7 +879,9 @@ export const getAdminReviews = catchAsync(
 
     const [reviews, total] = await Promise.all([
       Review.find(filter)
-        .select("_id orderId reviewerId sellerId listingId rating comment createdAt")
+        .select(
+          "_id orderId reviewerId sellerId listingId rating comment createdAt"
+        )
         .populate("reviewerId", "name email profileImage")
         .populate("sellerId", "name email businessName")
         .populate("listingId", "title price")
