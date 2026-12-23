@@ -182,11 +182,15 @@ export const getOrderById = catchAsync(async (req: Request, res: Response) => {
   }
 
   const buyerId =
-    typeof order.buyerId === "object" && order.buyerId !== null && "_id" in order.buyerId
+    typeof order.buyerId === "object" &&
+    order.buyerId !== null &&
+    "_id" in order.buyerId
       ? String(order.buyerId._id)
       : String(order.buyerId);
   const sellerId =
-    typeof order.sellerId === "object" && order.sellerId !== null && "_id" in order.sellerId
+    typeof order.sellerId === "object" &&
+    order.sellerId !== null &&
+    "_id" in order.sellerId
       ? String(order.sellerId._id)
       : String(order.sellerId);
 
@@ -319,29 +323,57 @@ async function adminUpdateOrderStatusInternal(
     throw new AppError(404, "Order not found");
   }
 
-  if (status === "refunded" && order.paymentStatus !== "paid") {
-    throw new AppError(400, "Only paid orders can be marked refunded");
-  }
-
   if (order.status === status) {
     throw new AppError(400, `Order is already marked as "${status}"`);
   }
 
+  if (status === "refunded") {
+    const hasRefundablePayment = await Payment.exists({
+      orderId: order._id,
+      status: { $in: ["paid", "succeeded", "refund_required"] },
+    });
+
+    if (order.paymentStatus !== "paid" && !hasRefundablePayment) {
+      throw new AppError(400, "Only paid orders can be marked refunded");
+    }
+  }
+
+  const wasWinningPaidOrder = order.paymentStatus === "paid";
+
   order.status = status;
   if (status === "refunded") {
     order.paymentStatus = "refunded";
-    await Payment.updateMany(
-      { orderId: order._id, status: "paid" },
-      { $set: { status: "refunded" } }
-    );
   }
   await order.save();
 
-  // Reopen listing if it was sold via this cancelled/refunded order
-  await Listing.updateOne(
-    { _id: order.listingId, status: "sold" },
-    { $set: { status: "approved" } }
-  );
+  if (status === "refunded") {
+    await Payment.updateMany(
+      {
+        orderId: order._id,
+        status: { $in: ["paid", "succeeded", "refund_required"] },
+      },
+      { $set: { status: "refunded" } }
+    );
+  }
+
+  // Only reopen the listing if this was a paid order and no other paid/active order owns it
+  if (wasWinningPaidOrder) {
+    const otherActiveOrder = await Order.exists({
+      _id: { $ne: order._id },
+      listingId: order.listingId,
+      $or: [
+        { paymentStatus: "paid" },
+        { status: { $in: ["confirmed", "shipped", "delivered"] } },
+      ],
+    });
+
+    if (!otherActiveOrder) {
+      await Listing.updateOne(
+        { _id: order.listingId, status: "sold" },
+        { $set: { status: "approved" } }
+      );
+    }
+  }
 
   const [buyer, seller, listing] = await Promise.all([
     User.findById(order.buyerId).select("name email").lean(),
@@ -444,7 +476,12 @@ export const updateOrderStatusByRole = catchAsync(
     const orderId = String(req.params.id);
     const body = req.body as {
       status?: "confirmed" | "shipped" | "delivered" | "cancelled" | "refunded";
-      orderStatus?: "confirmed" | "shipped" | "delivered" | "cancelled" | "refunded";
+      orderStatus?:
+        | "confirmed"
+        | "shipped"
+        | "delivered"
+        | "cancelled"
+        | "refunded";
       reason?: string;
     };
 
@@ -483,13 +520,16 @@ export const updateOrderStatusByRole = catchAsync(
       return;
     }
 
-    // Buyer permissions: cancel unpaid pending orders, or confirm delivery of shipped orders
+    // Buyer permissions: cancel unpaid/failed pending orders, or confirm delivery of shipped orders
     if (isBuyer && !isAdmin && !isSeller) {
       if (targetStatus === "cancelled") {
-        if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+        if (
+          order.status !== "pending" ||
+          !["unpaid", "failed"].includes(order.paymentStatus)
+        ) {
           throw new AppError(
             400,
-            "Buyers can only cancel unpaid pending orders"
+            "Buyers can only cancel pending orders with unpaid or failed payment"
           );
         }
         order.status = "cancelled";
@@ -512,7 +552,7 @@ export const updateOrderStatusByRole = catchAsync(
 
       throw new AppError(
         403,
-        "Buyers can only cancel unpaid pending orders or confirm delivery"
+        "Buyers can only cancel pending orders with unpaid or failed payment or confirm delivery"
       );
     }
 
