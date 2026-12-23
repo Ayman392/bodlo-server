@@ -10,6 +10,15 @@ import { Listing } from "../listings/listing.model.js";
 import { User } from "./user.model.js";
 import { listUsersQuerySchema } from "./user.validation.js";
 
+function escapeHtml(value: string): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export const getMyProfile = catchAsync(async (req: Request, res: Response) => {
   const user = await User.findById(req.user!.id).select("-password").lean();
   if (!user) {
@@ -233,11 +242,15 @@ export const promoteUserToSellerAdmin = catchAsync(
     }
 
     if (user.role === "admin") {
-      throw new AppError(400, "Cannot demote or change an admin account via seller promotion");
+      throw new AppError(
+        400,
+        "Cannot demote or change an admin account via seller promotion"
+      );
     }
 
     user.role = "seller";
     user.sellerStatus = "approved";
+    user.isVerified = true;
     if (body.businessName) user.businessName = body.businessName;
     if (body.businessDescription) {
       user.businessDescription = body.businessDescription;
@@ -257,7 +270,7 @@ export const promoteUserToSellerAdmin = catchAsync(
         subject: "You are now an Approved Seller on Bodlo!",
         title: "Seller Account Activated",
         bodyHtml: `
-        <p>Hi ${user.name},</p>
+        <p>Hi ${escapeHtml(user.name)},</p>
         <p>An administrator has promoted your account to an <strong>Approved Seller</strong> on Bodlo.</p>
         <p>You can now create listings and start selling pre-owned goods to the community.</p>
       `,
