@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { hashPassword } from "better-auth/crypto";
 import mongoose from "mongoose";
 import { connectDB } from "../config/db.js";
 import { env } from "../config/env.js";
@@ -38,7 +38,12 @@ async function seed() {
   console.log("Connecting to MongoDB...");
   await connectDB();
 
-  console.log("Clearing existing development marketplace collections...");
+  const db = mongoose.connection.db;
+  if (!db) {
+    throw new Error("MongoDB native database handle is not available.");
+  }
+
+  console.log("Clearing existing development marketplace & auth collections...");
   await Promise.all([
     Notification.deleteMany({}),
     Message.deleteMany({}),
@@ -49,18 +54,21 @@ async function seed() {
     Listing.deleteMany({}),
     Category.deleteMany({}),
     User.deleteMany({}),
+    db.collection("accounts").deleteMany({}),
+    db.collection("sessions").deleteMany({}),
+    db.collection("verifications").deleteMany({}),
   ]);
 
   // 1. Seed Users (1 admin, 2 approved sellers, 1 pending seller, 2 buyers)
-  const devPassword = "Password123!";
-  const passwordHash = await bcrypt.hash(devPassword, 10);
+  // Passwords are stored in BetterAuth's `accounts` collection, not on `users`.
+  const devPassword = process.env.SEED_DEFAULT_PASSWORD || "Password123!";
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || devPassword;
 
   const [admin, seller1, seller2, pendingSeller, buyer1, buyer2] =
     await User.insertMany([
       {
         name: "Ayman Rahman",
         email: "admin@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=240&q=80",
         phone: "01711-000001",
@@ -74,7 +82,6 @@ async function seed() {
       {
         name: "Rafiq Hasan",
         email: "rafiq.seller@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&q=80",
         phone: "01712-345678",
@@ -91,7 +98,6 @@ async function seed() {
       {
         name: "Nusrat Jahan",
         email: "nusrat.seller@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=240&q=80",
         phone: "01819-445566",
@@ -108,7 +114,6 @@ async function seed() {
       {
         name: "Mehedi Karim",
         email: "mehedi.pending@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=240&q=80",
         phone: "01911-778899",
@@ -125,7 +130,6 @@ async function seed() {
       {
         name: "Tanvir Ahmed",
         email: "tanvir.buyer@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1527980965255-d3b416303d12?w=240&q=80",
         phone: "01670-112233",
@@ -139,7 +143,6 @@ async function seed() {
       {
         name: "Sadia Islam",
         email: "sadia.buyer@bodlo.app",
-        password: passwordHash,
         profileImage:
           "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=240&q=80",
         phone: "01755-998877",
@@ -151,6 +154,42 @@ async function seed() {
         isBanned: false,
       },
     ]);
+
+  // 1b. Sync BetterAuth-expected fields & create credential records in `accounts`
+  const seededUsers = [admin, seller1, seller2, pendingSeller, buyer1, buyer2];
+  const now = new Date();
+
+  await Promise.all(
+    seededUsers.map((u) =>
+      db.collection("users").updateOne(
+        { _id: u._id },
+        {
+          $set: {
+            emailVerified: true,
+            image: u.profileImage || "",
+          },
+          $unset: { password: "" },
+        }
+      )
+    )
+  );
+
+  const accountDocs = await Promise.all(
+    seededUsers.map(async (u) => {
+      const rawPassword = u.role === "admin" ? adminPassword : devPassword;
+      const hashedPassword = await hashPassword(rawPassword);
+      return {
+        accountId: u._id.toString(),
+        providerId: "credential",
+        userId: u._id,
+        password: hashedPassword,
+        createdAt: now,
+        updatedAt: now,
+      };
+    })
+  );
+
+  await db.collection("accounts").insertMany(accountDocs);
 
   // 2. Seed Seller Applications (2 approved + 1 pending)
   const reviewedAt = new Date("2026-12-01T10:30:00Z");
@@ -864,7 +903,8 @@ async function seed() {
 
   console.log("Seed completed successfully:");
   console.log({
-    users: 6,
+    users: seededUsers.length,
+    betterAuthAccounts: accountDocs.length,
     sellerApplications: 3,
     categories: categoryDocs.length,
     listingsTotal: insertedListings.length,
@@ -877,7 +917,12 @@ async function seed() {
     messages: 2,
     notifications: 3,
   });
-  console.log("\nDevelopment login credentials (password for all accounts):", devPassword);
+
+  if (process.env.SEED_DEFAULT_PASSWORD || process.env.SEED_ADMIN_PASSWORD) {
+    console.log("\nSeeded accounts using passwords from environment variables.");
+  } else {
+    console.log("\nDevelopment login credentials (password for all accounts):", devPassword);
+  }
   console.log("  Admin:           admin@bodlo.app");
   console.log("  Approved Seller: rafiq.seller@bodlo.app");
   console.log("  Approved Seller: nusrat.seller@bodlo.app");
