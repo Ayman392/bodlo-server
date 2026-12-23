@@ -1,14 +1,23 @@
-import { fromNodeHeaders } from "better-auth/node";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import { Types } from "mongoose";
-import { getAuth } from "../config/auth.js";
 import { connectDB } from "../config/db.js";
 import { User, type UserRole } from "../modules/users/user.model.js";
 import type { AuthenticatedUser } from "../types/express.js";
 import { AppError } from "../utils/AppError.js";
-import { AUTH_COOKIE_NAME, verifyJwtToken } from "../utils/jwt.js";
 
 export type { AuthenticatedUser };
+
+const CLIENT_BASE_URL = (
+  process.env.BETTER_AUTH_URL ||
+  process.env.CLIENT_URL ||
+  process.env.FRONTEND_URL ||
+  "http://localhost:3000"
+).replace(/\/$/, "");
+
+const JWKS = createRemoteJWKSet(
+  new URL(`${CLIENT_BASE_URL}/api/auth/jwks`)
+);
 
 function extractBearerToken(authHeader?: string): string | null {
   if (!authHeader) return null;
@@ -18,10 +27,9 @@ function extractBearerToken(authHeader?: string): string | null {
 }
 
 /**
- * Verifies a custom Bodlo JWT (`bodlo_token` cookie or `Authorization: Bearer <token>`),
- * falling back to BetterAuth JWT/session verification if needed.
- * Fetches the authoritative user record from MongoDB, blocks banned accounts,
- * and attaches `req.user`.
+ * Verifies a BetterAuth JWT (`Authorization: Bearer <token>`) against the
+ * Next.js client's `/api/auth/jwks` endpoint, loads the authoritative user
+ * record from MongoDB `users`, blocks banned accounts, and attaches `req.user`.
  */
 export const verifyAuth: RequestHandler = async (
   req: Request,
@@ -31,79 +39,43 @@ export const verifyAuth: RequestHandler = async (
   try {
     await connectDB();
 
+    const bearerToken = extractBearerToken(req.headers.authorization);
+
+    if (!bearerToken) {
+      return next(
+        new AppError(401, "Authentication required. Missing Bearer token.")
+      );
+    }
+
     let verifiedUserId: string | null = null;
     let verifiedEmail: string | null = null;
 
-    const cookieToken =
-      typeof req.cookies?.[AUTH_COOKIE_NAME] === "string"
-        ? req.cookies[AUTH_COOKIE_NAME]
-        : null;
-    const bearerToken = extractBearerToken(req.headers.authorization);
+    try {
+      const { payload } = await jwtVerify(bearerToken, JWKS, {
+        issuer: CLIENT_BASE_URL,
+        audience: CLIENT_BASE_URL,
+      });
 
-    // 1. Try verifying custom Bodlo JWT from cookie or Authorization header
-    for (const candidate of [cookieToken, bearerToken]) {
-      if (!candidate) continue;
-      const payload = verifyJwtToken(candidate);
-      if (payload) {
-        verifiedUserId =
-          typeof payload.sub === "string"
-            ? payload.sub
-            : typeof payload.userId === "string"
-              ? payload.userId
-              : null;
-        if (verifiedUserId) break;
-      }
-    }
-
-    // 2. Fall back to BetterAuth JWT / session verification
-    if (!verifiedUserId && !verifiedEmail) {
-      try {
-        const auth = getAuth();
-
-        if (bearerToken && bearerToken.split(".").length === 3) {
-          try {
-            const result = await auth.api.verifyJWT({
-              body: { token: bearerToken },
-            });
-
-            if (result?.payload) {
-              verifiedUserId =
-                result.payload.sub ||
-                (typeof result.payload.id === "string"
-                  ? result.payload.id
-                  : null);
-              verifiedEmail =
-                typeof result.payload.email === "string"
-                  ? result.payload.email
-                  : null;
-            }
-          } catch {
-            // Fall through to session check below before rejecting
-          }
-        }
-
-        if (!verifiedUserId && !verifiedEmail) {
-          const session = await auth.api.getSession({
-            headers: fromNodeHeaders(req.headers),
-          });
-
-          if (session?.user) {
-            verifiedUserId = session.user.id;
-            verifiedEmail = session.user.email;
-          }
-        }
-      } catch {
-        // BetterAuth unavailable or unconfigured — proceed to 401 below
-      }
+      verifiedUserId =
+        typeof payload.sub === "string"
+          ? payload.sub
+          : typeof payload.id === "string"
+            ? payload.id
+            : null;
+      verifiedEmail =
+        typeof payload.email === "string" ? payload.email : null;
+    } catch {
+      return next(
+        new AppError(401, "Authentication required. Invalid or expired token.")
+      );
     }
 
     if (!verifiedUserId && !verifiedEmail) {
       return next(
-        new AppError(401, "Authentication required. Invalid or missing token.")
+        new AppError(401, "Authentication required. Invalid token payload.")
       );
     }
 
-    // 3. Load authoritative user document from MongoDB for up-to-date RBAC & ban checks
     const dbUser =
       (verifiedUserId && Types.ObjectId.isValid(verifiedUserId)
         ? await User.findById(verifiedUserId).select("-password").lean()
