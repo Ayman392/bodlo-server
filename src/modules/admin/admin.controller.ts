@@ -16,6 +16,15 @@ import {
   adminListUsersQuerySchema,
 } from "./admin.validation.js";
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export const getAdminUsers = catchAsync(
   async (req: Request, res: Response) => {
     const { search, status, role, page, limit } =
@@ -148,14 +157,18 @@ export const toggleAdminBanUser = catchAsync(
     user.isBanned = nextBanState;
     await user.save();
 
-    void createNotification({
-      userId: user._id,
-      type: nextBanState ? "account_banned" : "account_unbanned",
-      title: nextBanState ? "Account Suspended" : "Account Restored",
-      message: nextBanState
-        ? "Your Bodlo account has been suspended by an administrator."
-        : "Your Bodlo account suspension has been lifted.",
-    }).catch((err) => console.error("[Admin ban notification]", err));
+    try {
+      await createNotification({
+        userId: user._id,
+        type: nextBanState ? "account_banned" : "account_unbanned",
+        title: nextBanState ? "Account Suspended" : "Account Restored",
+        message: nextBanState
+          ? "Your Bodlo account has been suspended by an administrator."
+          : "Your Bodlo account suspension has been lifted.",
+      });
+    } catch (err) {
+      console.error("[Admin ban notification]", err);
+    }
 
     sendResponse(res, 200, {
       message: nextBanState
@@ -196,7 +209,9 @@ export const promoteAdminUserToSeller = catchAsync(
 
     await user.save();
 
-    void Promise.allSettled([
+    const safeName = escapeHtml(user.name);
+
+    const results = await Promise.allSettled([
       createNotification({
         userId: user._id,
         type: "seller_promoted",
@@ -209,12 +224,18 @@ export const promoteAdminUserToSeller = catchAsync(
         subject: "You are now an Approved Seller on Bodlo!",
         title: "Seller Account Activated",
         bodyHtml: `
-          <p>Hi ${user.name},</p>
+          <p>Hi ${safeName},</p>
           <p>An administrator has promoted your account to an <strong>Approved Seller</strong> on Bodlo.</p>
           <p>You can now create listings and start selling pre-owned goods to the community.</p>
         `,
       }),
-    ]).catch((err) => console.error("[Admin promote side-effect]", err));
+    ]);
+
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error("[Admin promote side-effect]", result.reason);
+      }
+    }
 
     sendResponse(res, 200, {
       message: "User promoted to approved seller successfully",

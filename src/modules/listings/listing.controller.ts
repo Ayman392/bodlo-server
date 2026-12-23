@@ -259,13 +259,11 @@ export const getListingById = catchAsync(
       if (!isOwner && !isAdmin) {
         throw new AppError(404, "Listing not found");
       }
+    } else {
+      await Listing.updateOne({ _id: id }, { $inc: { views: 1 } });
     }
 
-    const listing = await Listing.findByIdAndUpdate(
-      id,
-      { $inc: { views: 1 } },
-      { new: true }
-    )
+    const listing = await Listing.findById(id)
       .populate("categoryId", "name slug icon description image")
       .populate(
         "sellerId",
@@ -466,15 +464,15 @@ export const updateListingSeller = catchAsync(
       nextCategorySlug = category.slug || toSlug(category.name);
     }
 
-    // Sellers cannot self-approve a pending or rejected listing
+    // Sellers cannot change status (to active or sold) on a pending or rejected listing
     if (
       !isAdmin &&
-      updates.status === "active" &&
+      updates.status !== undefined &&
       (listing.status === "pending" || listing.status === "rejected")
     ) {
       throw new AppError(
         403,
-        "Listing must be approved by an administrator before it can become active"
+        "Listing must be approved by an administrator before its status can be changed"
       );
     }
 
@@ -663,14 +661,14 @@ export const listListingsAdmin = catchAsync(
   }
 );
 
-function dispatchListingModerationSideEffects(params: {
+async function dispatchListingModerationSideEffects(params: {
   sellerId: Types.ObjectId | string;
   listingId: string;
   listingTitle: string;
   action: "approved" | "rejected" | "featured" | "removed";
   reason?: string;
-}): void {
-  void (async () => {
+}): Promise<void> {
+  try {
     const seller = await User.findById(params.sellerId)
       .select("name email")
       .lean();
@@ -722,7 +720,9 @@ function dispatchListingModerationSideEffects(params: {
         reason: params.reason,
       }),
     ]);
-  })().catch((err) => console.error("[Moderation side-effect]", err));
+  } catch (err) {
+    console.error("[Moderation side-effect]", err);
+  }
 }
 
 export const approveListingAdmin = catchAsync(
@@ -737,7 +737,7 @@ export const approveListingAdmin = catchAsync(
     listing.status = "approved";
     await listing.save();
 
-    dispatchListingModerationSideEffects({
+    await dispatchListingModerationSideEffects({
       sellerId: listing.sellerId,
       listingId: listing._id.toString(),
       listingTitle: listing.title,
@@ -765,7 +765,7 @@ export const rejectListingAdmin = catchAsync(
     listing.isFeatured = false;
     await listing.save();
 
-    dispatchListingModerationSideEffects({
+    await dispatchListingModerationSideEffects({
       sellerId: listing.sellerId,
       listingId: listing._id.toString(),
       listingTitle: listing.title,
@@ -810,7 +810,7 @@ export const featureListingAdmin = catchAsync(
     await listing.save();
 
     if (nextFeatured) {
-      dispatchListingModerationSideEffects({
+      await dispatchListingModerationSideEffects({
         sellerId: listing.sellerId,
         listingId: listing._id.toString(),
         listingTitle: listing.title,
@@ -861,7 +861,7 @@ export const removeListingAdmin = catchAsync(
       ),
     ]);
 
-    dispatchListingModerationSideEffects({
+    await dispatchListingModerationSideEffects({
       sellerId,
       listingId,
       listingTitle,
@@ -890,6 +890,8 @@ export const moderateListingAdmin = catchAsync(
       throw new AppError(404, "Listing not found");
     }
 
+    const wasFeatured = listing.isFeatured;
+
     if (status !== undefined) {
       listing.status = status;
       if (status !== "approved") {
@@ -906,14 +908,32 @@ export const moderateListingAdmin = catchAsync(
 
     await listing.save();
 
+    const sideEffects: Promise<void>[] = [];
     if (status === "approved" || status === "rejected") {
-      dispatchListingModerationSideEffects({
-        sellerId: listing.sellerId,
-        listingId: listing._id.toString(),
-        listingTitle: listing.title,
-        action: status,
-        reason: adminNote,
-      });
+      sideEffects.push(
+        dispatchListingModerationSideEffects({
+          sellerId: listing.sellerId,
+          listingId: listing._id.toString(),
+          listingTitle: listing.title,
+          action: status,
+          reason: adminNote,
+        })
+      );
+    }
+
+    if (listing.isFeatured && !wasFeatured) {
+      sideEffects.push(
+        dispatchListingModerationSideEffects({
+          sellerId: listing.sellerId,
+          listingId: listing._id.toString(),
+          listingTitle: listing.title,
+          action: "featured",
+        })
+      );
+    }
+
+    if (sideEffects.length > 0) {
+      await Promise.allSettled(sideEffects);
     }
 
     sendResponse(res, 200, {
