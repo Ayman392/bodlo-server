@@ -461,6 +461,10 @@ export const updateOrderStatusByRole = catchAsync(
     const isAdmin = req.user!.role === "admin";
     const isBuyer = order.buyerId.toString() === req.user!.id;
     const isSeller = order.sellerId.toString() === req.user!.id;
+    const isApprovedSeller =
+      isSeller &&
+      req.user!.role === "seller" &&
+      req.user!.sellerStatus === "approved";
 
     // Refund is admin-only
     if (targetStatus === "refunded") {
@@ -512,13 +516,22 @@ export const updateOrderStatusByRole = catchAsync(
       );
     }
 
-    // Seller or Admin transitions
+    // Seller or Admin authorization checks
     if (!isAdmin && !isSeller) {
       throw new AppError(403, "You are not authorized to update this order");
     }
 
+    if (!isAdmin && !isApprovedSeller) {
+      throw new AppError(
+        403,
+        "Your seller account must be approved to manage sales orders"
+      );
+    }
+
     if (
-      (targetStatus === "shipped" || targetStatus === "delivered") &&
+      (targetStatus === "confirmed" ||
+        targetStatus === "shipped" ||
+        targetStatus === "delivered") &&
       order.paymentStatus !== "paid"
     ) {
       throw new AppError(
@@ -530,6 +543,12 @@ export const updateOrderStatusByRole = catchAsync(
     if (targetStatus === "shipped") {
       const updated = isAdmin
         ? await (async () => {
+            if (order.status !== "confirmed") {
+              throw new AppError(
+                400,
+                `Order cannot be marked shipped from status "${order.status}"`
+              );
+            }
             order.status = "shipped";
             await order.save();
             await createNotification({
@@ -564,12 +583,22 @@ export const updateOrderStatusByRole = catchAsync(
         return;
       }
 
+      if (order.paymentStatus === "paid") {
+        throw new AppError(
+          400,
+          "Paid orders cannot be cancelled by the seller. Please ask an administrator to process a refund."
+        );
+      }
+
+      if (order.status !== "pending") {
+        throw new AppError(
+          400,
+          `Order cannot be cancelled from status "${order.status}"`
+        );
+      }
+
       order.status = "cancelled";
       await order.save();
-      await Listing.updateOne(
-        { _id: order.listingId, status: "sold" },
-        { $set: { status: "approved" } }
-      );
       await createNotification({
         userId: order.buyerId,
         type: "order_cancelled",
@@ -584,7 +613,25 @@ export const updateOrderStatusByRole = catchAsync(
       return;
     }
 
-    // confirmed or delivered by seller/admin
+    // confirmed or delivered by approved seller/admin
+    if (targetStatus === "confirmed" && order.status !== "pending") {
+      throw new AppError(
+        400,
+        `Order cannot be marked confirmed from status "${order.status}"`
+      );
+    }
+
+    if (
+      targetStatus === "delivered" &&
+      order.status !== "shipped" &&
+      order.status !== "confirmed"
+    ) {
+      throw new AppError(
+        400,
+        `Order cannot be marked delivered from status "${order.status}"`
+      );
+    }
+
     order.status = targetStatus;
     await order.save();
 
