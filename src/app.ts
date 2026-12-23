@@ -7,9 +7,12 @@ import { connectDB } from "./config/db.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
 import { notFound } from "./middlewares/notFound.js";
+import { globalApiLimiter } from "./middlewares/rateLimiter.js";
 import { apiRoutes } from "./modules/index.js";
 
 export const app: Express = express();
+
+app.set("trust proxy", 1);
 
 app.use(
   helmet({
@@ -48,6 +51,8 @@ app.get("/", (_req, res) => {
     message: "Bodlo Marketplace API is running",
   });
 });
+
+app.use(["/api", "/api/v1"], globalApiLimiter);
 
 // Ensure MongoDB connection is ready for all API endpoints (local + Vercel serverless)
 app.use(["/api", "/api/v1"], async (req, _res, next) => {
