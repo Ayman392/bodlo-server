@@ -6,6 +6,8 @@ import { categoryIdParamSchema } from "../categories/category.validation.js";
 import {
   deleteAdminReview,
   getAdminReviews,
+  getAdminSellerDetails,
+  getAdminSellers,
   getAdminTransactions,
   getAdminUserOrders,
   getAdminUsers,
@@ -15,10 +17,13 @@ import {
 import {
   adminBanUserBodySchema,
   adminListReviewsQuerySchema,
+  adminListSellersQuerySchema,
   adminListTransactionsQuerySchema,
   adminListUsersQuerySchema,
   adminPromoteUserBodySchema,
   adminReviewIdParamSchema,
+  adminSellerDetailsQuerySchema,
+  adminSellerIdParamSchema,
   adminUserIdParamSchema,
 } from "./admin.validation.js";
 
@@ -52,6 +57,21 @@ router.patch(
     body: adminPromoteUserBodySchema,
   }),
   promoteAdminUserToSeller
+);
+
+// Sellers management
+router.get(
+  "/sellers",
+  validateRequest({ query: adminListSellersQuerySchema }),
+  getAdminSellers
+);
+router.get(
+  "/sellers/:id",
+  validateRequest({
+    params: adminSellerIdParamSchema,
+    query: adminSellerDetailsQuerySchema,
+  }),
+  getAdminSellerDetails
 );
 
 // Transactions ledger & summary
