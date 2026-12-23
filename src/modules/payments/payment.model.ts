@@ -7,6 +7,7 @@ export type PaymentRecordStatus =
   | "succeeded"
   | "failed"
   | "cancelled"
+  | "refund_required"
   | "refunded";
 
 export interface IPayment extends Document {
@@ -20,6 +21,7 @@ export interface IPayment extends Document {
   method: string;
   provider: PaymentProvider;
   status: PaymentRecordStatus;
+  refundReason?: string;
   valId?: string;
   bankTranId?: string;
   cardType?: string;
@@ -78,8 +80,20 @@ const paymentSchema = new Schema<IPayment>(
     },
     status: {
       type: String,
-      enum: ["pending", "paid", "succeeded", "failed", "cancelled", "refunded"],
+      enum: [
+        "pending",
+        "paid",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "refund_required",
+        "refunded",
+      ],
       default: "pending",
+    },
+    refundReason: {
+      type: String,
+      trim: true,
     },
     valId: {
       type: String,
