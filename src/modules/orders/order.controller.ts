@@ -653,7 +653,14 @@ export const updateOrderStatusByRole = catchAsync(
       return;
     }
 
-    // confirmed or delivered by approved seller/admin
+    // confirmed by approved seller/admin; delivered only by buyer (above) or admin
+    if (targetStatus === "delivered" && !isAdmin) {
+      throw new AppError(
+        403,
+        "Only the buyer or an administrator can mark an order as delivered."
+      );
+    }
+
     if (targetStatus === "confirmed" && order.status !== "pending") {
       throw new AppError(
         400,
