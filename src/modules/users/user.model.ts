@@ -6,7 +6,9 @@ export type SellerStatus = "none" | "pending" | "approved" | "rejected";
 export interface IUser extends Document {
   name: string;
   email: string;
+  emailVerified?: boolean;
   password?: string;
+  image?: string;
   profileImage?: string;
   phone?: string;
   address?: string;
@@ -36,9 +38,17 @@ const userSchema = new Schema<IUser>(
       lowercase: true,
       trim: true,
     },
+    emailVerified: {
+      type: Boolean,
+      default: false,
+    },
     password: {
       type: String,
       select: false,
+    },
+    image: {
+      type: String,
+      default: "",
     },
     profileImage: {
       type: String,
