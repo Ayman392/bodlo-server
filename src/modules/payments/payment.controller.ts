@@ -17,12 +17,19 @@ import { sendOrderPaymentConfirmationEmails } from "../../utils/email.js";
 import { createNotification } from "../../utils/notification.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { Listing } from "../listings/listing.model.js";
-import { Order } from "../orders/order.model.js";
+import { Order, type IOrder } from "../orders/order.model.js";
 import { User } from "../users/user.model.js";
 import { Payment } from "./payment.model.js";
 import { listPaymentsQuerySchema } from "./payment.validation.js";
 
 let stripeClient: Stripe | null = null;
+
+const TERMINAL_PAYMENT_STATUSES = [
+  "succeeded",
+  "paid",
+  "refund_required",
+  "refunded",
+] as const;
 
 function getStripe(): Stripe {
   const secretKey = process.env.STRIPE_SECRET_KEY;
@@ -35,12 +42,203 @@ function getStripe(): Stripe {
   return stripeClient;
 }
 
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
+async function notifyRefundRequired(params: {
+  buyerId?: Types.ObjectId;
+  transactionId: string;
+  amount: number;
+  currency?: string;
+  reason: string;
+}) {
+  const isUsd = params.currency === "USD";
+  const symbol = isUsd ? "$" : "৳";
+  const formattedAmount = isUsd
+    ? params.amount.toFixed(2)
+    : params.amount.toLocaleString("en-BD");
+
+  const admins = await User.find({ role: "admin" }).select("_id").lean();
+
+  const tasks: Promise<unknown>[] = admins.map((admin) =>
+    createNotification({
+      userId: admin._id,
+      type: "payment_refund_required",
+      title: "Refund Required",
+      href: "/dashboard/admin/transactions",
+      message: `Transaction ${params.transactionId} (${symbol}${formattedAmount}) requires a manual refund. Reason: ${params.reason}`,
+    })
+  );
+
+  if (params.buyerId) {
+    tasks.push(
+      createNotification({
+        userId: params.buyerId,
+        type: "payment_refund_required",
+        title: "Refund Queued",
+        href: "/dashboard/user/orders",
+        message: `Your payment (${symbol}${formattedAmount}, ref: ${params.transactionId}) could not fulfill the order and has been flagged for a refund. ${params.reason}`,
+      })
+    );
+  }
+
+  await Promise.allSettled(tasks);
+}
+
+async function flagPaymentRefundRequired(params: {
+  paymentId: Types.ObjectId;
+  buyerId?: Types.ObjectId;
+  transactionId: string;
+  amount: number;
+  currency?: string;
+  reason: string;
+}) {
+  const updatedPayment = await Payment.findByIdAndUpdate(
+    params.paymentId,
+    {
+      $set: {
+        status: "refund_required",
+        refundReason: params.reason,
+      },
+    },
+    { new: true }
+  );
+
+  await notifyRefundRequired({
+    buyerId: params.buyerId,
+    transactionId: params.transactionId,
+    amount: params.amount,
+    currency: params.currency,
+    reason: params.reason,
+  });
+
+  return updatedPayment;
+}
+
+/**
+ * Atomically claims a pending unpaid/failed order and its approved/active listing.
+ * Returns either the claimed order (listing is now `sold`) or a `refundReason`
+ * explaining why the captured payment cannot fulfill the order.
+ */
+async function claimOrderAndListingAtomically(orderId: Types.ObjectId): Promise<
+  | { won: true; order: IOrder }
+  | { won: false; order: IOrder | null; refundReason: string }
+> {
+  const claimedOrder = await Order.findOneAndUpdate(
+    {
+      _id: orderId,
+      status: "pending",
+      paymentStatus: { $in: ["unpaid", "failed"] },
+    },
+    {
+      $set: {
+        status: "confirmed",
+        paymentStatus: "paid",
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimedOrder) {
+    const latestOrder = await Order.findById(orderId);
+    if (!latestOrder) {
+      return {
+        won: false,
+        order: null,
+        refundReason: "Associated order was not found. Refund required.",
+      };
+    }
+
+    if (
+      latestOrder.status === "cancelled" ||
+      latestOrder.status === "refunded"
+    ) {
+      if (
+        latestOrder.status === "cancelled" &&
+        latestOrder.paymentStatus !== "paid"
+      ) {
+        latestOrder.paymentStatus = "paid";
+        await latestOrder.save();
+      }
+      return {
+        won: false,
+        order: latestOrder,
+        refundReason: `Order was already ${latestOrder.status} before payment was confirmed. Refund required.`,
+      };
+    }
+
+    if (latestOrder.paymentStatus === "paid") {
+      return {
+        won: false,
+        order: latestOrder,
+        refundReason:
+          "Duplicate payment received for an already paid order. Refund required.",
+      };
+    }
+
+    return {
+      won: false,
+      order: latestOrder,
+      refundReason: `Order cannot be fulfilled from status "${latestOrder.status}". Refund required.`,
+    };
+  }
+
+  const claimedListing = await Listing.findOneAndUpdate(
+    {
+      _id: claimedOrder.listingId,
+      status: { $in: ["approved", "active"] },
+    },
+    { $set: { status: "sold" } },
+    { new: true }
+  );
+
+  if (!claimedListing) {
+    const currentListing = await Listing.findById(claimedOrder.listingId)
+      .select("status")
+      .lean();
+
+    claimedOrder.status = "cancelled";
+    await claimedOrder.save();
+
+    const refundReason = !currentListing
+      ? "Listing no longer exists. Refund required."
+      : currentListing.status === "sold"
+        ? "Listing was already sold to another buyer. Refund required."
+        : `Listing is no longer available for purchase (status: ${currentListing.status}). Refund required.`;
+
+    return {
+      won: false,
+      order: claimedOrder,
+      refundReason,
+    };
+  }
+
+  // Cancel competing unpaid/failed pending orders for this now-sold listing
+  await Order.updateMany(
+    {
+      listingId: claimedOrder.listingId,
+      _id: { $ne: claimedOrder._id },
+      status: "pending",
+      paymentStatus: { $in: ["unpaid", "failed"] },
+    },
+    { $set: { status: "cancelled" } }
+  );
+
+  return { won: true, order: claimedOrder };
+}
+
 /**
  * Idempotently finalizes a paid Stripe Checkout Session:
- * - Creates a unique Payment record (`transactionId`)
- * - Updates Order (`paymentStatus: 'paid'`, `status: 'confirmed'`)
- * - Marks Listing as `sold` and cancels competing unpaid orders
- * - Sends Bodlo Resend emails & saves in-app notifications for buyer and seller
+ * - Creates a unique Payment record (`transactionId`) as an atomic lock
+ * - Atomically claims the Order and Listing (`sold`)
+ * - Flags losing/late/duplicate payments as `refund_required`
+ * - Sends Bodlo Resend emails & saves in-app notifications on winning sales
  */
 async function finalizePaidCheckoutSession(session: Stripe.Checkout.Session) {
   if (session.payment_status !== "paid") {
@@ -62,22 +260,14 @@ async function finalizePaidCheckoutSession(session: Stripe.Checkout.Session) {
       ? session.payment_intent
       : session.payment_intent?.id || session.id;
 
-  // Idempotency guard: avoid duplicate payments or emails if webhook & verify endpoint both fire
-  const existingPayment = await Payment.findOne({
-    $or: [{ transactionId }, { orderId: order._id, status: "paid" }],
-  });
-
-  if (existingPayment) {
-    if (order.paymentStatus !== "paid" || order.status === "pending") {
-      order.paymentStatus = "paid";
-      if (order.status === "pending") order.status = "confirmed";
-      await order.save();
-    }
-    await Listing.updateOne(
-      { _id: order.listingId, status: { $ne: "sold" } },
-      { $set: { status: "sold" } }
-    );
-    return { order, payment: existingPayment, alreadyProcessed: true };
+  const existingByTran = await Payment.findOne({ transactionId });
+  if (existingByTran) {
+    return {
+      order,
+      payment: existingByTran,
+      alreadyProcessed: true,
+      refundRequired: existingByTran.status === "refund_required",
+    };
   }
 
   const paidAmount =
@@ -85,77 +275,109 @@ async function finalizePaidCheckoutSession(session: Stripe.Checkout.Session) {
       ? session.amount_total / 100
       : order.amount;
 
-  const payment = await Payment.create({
-    orderId: order._id,
-    transactionId,
-    amount: paidAmount,
-    method: "stripe",
-    status: "paid",
-    gatewayResponse: {
-      sessionId: session.id,
-      paymentIntentId:
-        typeof session.payment_intent === "string"
-          ? session.payment_intent
-          : session.payment_intent?.id ?? null,
-      paymentStatus: session.payment_status,
-      currency: session.currency,
-      customerEmail: session.customer_details?.email ?? null,
-    },
-  });
-
-  order.paymentStatus = "paid";
-  order.status = "confirmed";
-  await order.save();
-
-  await Listing.findByIdAndUpdate(order.listingId, {
-    $set: { status: "sold" },
-  });
-
-  // Cancel competing unpaid pending orders for this now-sold listing
-  await Order.updateMany(
-    {
-      listingId: order.listingId,
-      _id: { $ne: order._id },
-      paymentStatus: "unpaid",
+  const paidAt = new Date();
+  let payment;
+  try {
+    payment = await Payment.create({
+      orderId: order._id,
+      buyerId: order.buyerId,
+      sellerId: order.sellerId,
+      transactionId,
+      amount: paidAmount,
+      currency: (session.currency || "usd").toUpperCase(),
+      method: "stripe",
+      provider: "stripe",
       status: "pending",
-    },
-    { $set: { status: "cancelled" } }
-  );
+      paidAt,
+      gatewayResponse: {
+        sessionId: session.id,
+        paymentIntentId:
+          typeof session.payment_intent === "string"
+            ? session.payment_intent
+            : session.payment_intent?.id ?? null,
+        paymentStatus: session.payment_status,
+        currency: session.currency,
+        customerEmail: session.customer_details?.email ?? null,
+      },
+    });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const existing = await Payment.findOne({ transactionId });
+      if (existing) {
+        return {
+          order,
+          payment: existing,
+          alreadyProcessed: true,
+          refundRequired: existing.status === "refund_required",
+        };
+      }
+    }
+    throw error;
+  }
 
+  const claimResult = await claimOrderAndListingAtomically(order._id);
+  if (!claimResult.won) {
+    const flagged = await flagPaymentRefundRequired({
+      paymentId: payment._id,
+      buyerId: order.buyerId,
+      transactionId,
+      amount: paidAmount,
+      currency: (session.currency || "USD").toUpperCase(),
+      reason: claimResult.refundReason,
+    });
+
+    return {
+      order: claimResult.order ?? order,
+      payment: flagged ?? payment,
+      alreadyProcessed: false,
+      refundRequired: true,
+    };
+  }
+
+  payment.status = "paid";
+  await payment.save();
+
+  const claimedOrder = claimResult.order;
   const [buyer, seller, listing] = await Promise.all([
-    User.findById(order.buyerId).select("name email").lean(),
-    User.findById(order.sellerId).select("name email").lean(),
-    Listing.findById(order.listingId).select("title").lean(),
+    User.findById(claimedOrder.buyerId).select("name email").lean(),
+    User.findById(claimedOrder.sellerId).select("name email").lean(),
+    Listing.findById(claimedOrder.listingId).select("title").lean(),
   ]);
 
   const listingTitle = listing?.title ?? "Bodlo Marketplace Item";
 
-  await Promise.all([
+  await Promise.allSettled([
     createNotification({
-      userId: order.buyerId,
+      userId: claimedOrder.buyerId,
       type: "order_confirmed",
       message: `Payment confirmed for "${listingTitle}" ($${paidAmount.toFixed(2)}). Your order is now confirmed!`,
     }),
     createNotification({
-      userId: order.sellerId,
+      userId: claimedOrder.sellerId,
       type: "new_sale",
       message: `Your listing "${listingTitle}" was sold for $${paidAmount.toFixed(2)}! Please ship the order soon.`,
     }),
+    ...(buyer && seller
+      ? [
+          sendOrderPaymentConfirmationEmails({
+            buyer,
+            seller,
+            orderId: claimedOrder._id.toString(),
+            listingTitle,
+            amount: paidAmount,
+            transactionId,
+            shippingAddress: claimedOrder.shippingAddress,
+          }),
+        ]
+      : []),
   ]);
 
-  if (buyer && seller) {
-    await sendOrderPaymentConfirmationEmails({
-      buyer,
-      seller,
-      orderId: order._id.toString(),
-      listingTitle,
-      amount: paidAmount,
-      transactionId,
-      shippingAddress: order.shippingAddress,
-    });
-  }
-
-  return { order, payment, alreadyProcessed: false };
+  return {
+    order: claimedOrder,
+    payment,
+    alreadyProcessed: false,
+    refundRequired: false,
+  };
 }
 
 export const createCheckoutSession = catchAsync(
@@ -185,7 +407,7 @@ export const createCheckoutSession = catchAsync(
 
     const existingPaidRecord = await Payment.exists({
       orderId: order._id,
-      status: "paid",
+      status: { $in: ["paid", "succeeded"] },
     });
     if (existingPaidRecord) {
       throw new AppError(409, "A paid transaction already exists for this order");
@@ -309,7 +531,7 @@ export const handleStripeWebhook = catchAsync(
         const orderId = session.metadata?.orderId;
         if (orderId) {
           await Order.updateOne(
-            { _id: orderId, paymentStatus: "unpaid" },
+            { _id: orderId, paymentStatus: "unpaid", status: "pending" },
             { $set: { paymentStatus: "failed" } }
           );
         }
@@ -349,16 +571,19 @@ export const verifyPaymentSession = catchAsync(
       );
     }
 
-    const { order, payment, alreadyProcessed } =
+    const { order, payment, alreadyProcessed, refundRequired } =
       await finalizePaidCheckoutSession(session);
 
     sendResponse(res, 200, {
-      message: alreadyProcessed
-        ? "Payment already verified and recorded"
-        : "Payment verified and order confirmed successfully",
+      message: refundRequired
+        ? "Payment received, but this order or listing is no longer available. A refund has been flagged."
+        : alreadyProcessed
+          ? "Payment already verified and recorded"
+          : "Payment verified and order confirmed successfully",
       data: {
         order,
         payment,
+        refundRequired,
       },
     });
   }
@@ -426,10 +651,20 @@ export async function finalizeVerifiedPayment(tranId: string, valId: string) {
     throw new AppError(404, `Payment record not found for tran_id "${tranId}"`);
   }
 
-  // Idempotency guard
-  if (payment.status === "succeeded" || payment.status === "paid") {
+  // Idempotency guard for already-finalized payments (including flagged refunds)
+  if (
+    payment.status === "succeeded" ||
+    payment.status === "paid" ||
+    payment.status === "refund_required" ||
+    payment.status === "refunded"
+  ) {
     const order = await Order.findById(payment.orderId);
-    return { payment, order, alreadyProcessed: true };
+    return {
+      payment,
+      order,
+      alreadyProcessed: true,
+      refundRequired: payment.status === "refund_required",
+    };
   }
 
   const validation = await validateSSLCommerzPayment(valId);
@@ -448,83 +683,116 @@ export async function finalizeVerifiedPayment(tranId: string, valId: string) {
   }
 
   const validatedAmount = Number(validation.amount);
-  if (!Number.isFinite(validatedAmount) || Math.abs(validatedAmount - payment.amount) >= 1) {
+  if (
+    !Number.isFinite(validatedAmount) ||
+    Math.abs(validatedAmount - payment.amount) >= 1
+  ) {
     throw new AppError(400, "Payment amount mismatch during SSLCommerz validation");
   }
 
-  payment.status = "succeeded";
-  payment.valId = valId;
-  payment.bankTranId = validation.bank_tran_id;
-  payment.cardType = validation.card_type;
-  payment.paidAt = new Date();
-  payment.gatewayResponse = validation as Record<string, unknown>;
-  await payment.save();
-
-  const order = await Order.findById(payment.orderId);
-  if (order) {
-    order.paymentStatus = "paid";
-    if (order.status === "pending") {
-      order.status = "confirmed";
-    }
-    await order.save();
-
-    await Listing.updateOne(
-      { _id: order.listingId },
-      { $set: { status: "sold" } }
-    );
-
-    await Order.updateMany(
-      {
-        listingId: order.listingId,
-        _id: { $ne: order._id },
-        paymentStatus: "unpaid",
+  // Atomic claim so concurrent SSLCommerz success + IPN callbacks for the same tranId don't race
+  const claimedPayment = await Payment.findOneAndUpdate(
+    {
+      _id: payment._id,
+      status: { $nin: TERMINAL_PAYMENT_STATUSES },
+    },
+    {
+      $set: {
+        status: "succeeded",
+        valId,
+        bankTranId: validation.bank_tran_id,
+        cardType: validation.card_type,
+        paidAt: new Date(),
+        gatewayResponse: validation as Record<string, unknown>,
       },
-      { $set: { status: "cancelled" } }
-    );
+    },
+    { new: true }
+  );
 
-    const [buyer, seller, listing] = await Promise.all([
-      User.findById(order.buyerId).select("name email").lean(),
-      User.findById(order.sellerId).select("name email").lean(),
-      Listing.findById(order.listingId).select("title").lean(),
+  if (!claimedPayment) {
+    const [latestPayment, existingOrder] = await Promise.all([
+      Payment.findById(payment._id),
+      Order.findById(payment.orderId),
     ]);
-
-    const listingTitle = listing?.title ?? "your Bodlo item";
-
-    await Promise.all([
-      createNotification({
-        userId: order.buyerId,
-        type: "payment_confirmed",
-        title: "Payment Confirmed",
-        href: "/dashboard/user/orders",
-        message: `Your payment of ৳${payment.amount.toLocaleString("en-BD")} for "${listingTitle}" is confirmed.`,
-      }),
-      createNotification({
-        userId: order.sellerId,
-        type: "item_sold",
-        title: "Item Sold!",
-        href: "/dashboard/seller/orders",
-        message: `"${listingTitle}" has been sold and paid (৳${payment.amount.toLocaleString("en-BD")}). Please prepare to ship.`,
-      }),
-    ]);
-
-    if (buyer && seller) {
-      await Promise.all([
-        sendOrderConfirmationEmail(buyer.email, buyer.name, {
-          receiptNumber: payment.receiptNumber || payment.transactionId,
-          listingTitle,
-          amount: payment.amount,
-          transactionId: payment.transactionId,
-        }),
-        sendNewSaleEmail(seller.email, seller.name, {
-          listingTitle,
-          amount: payment.amount,
-          buyerName: buyer.name,
-        }),
-      ]);
-    }
+    const finalPayment = latestPayment ?? payment;
+    return {
+      payment: finalPayment,
+      order: existingOrder,
+      alreadyProcessed: true,
+      refundRequired: finalPayment.status === "refund_required",
+    };
   }
 
-  return { payment, order, alreadyProcessed: false };
+  const claimResult = await claimOrderAndListingAtomically(
+    claimedPayment.orderId
+  );
+
+  if (!claimResult.won) {
+    const flagged = await flagPaymentRefundRequired({
+      paymentId: claimedPayment._id,
+      buyerId: claimResult.order?.buyerId ?? claimedPayment.buyerId,
+      transactionId: claimedPayment.transactionId,
+      amount: claimedPayment.amount,
+      currency: claimedPayment.currency || "BDT",
+      reason: claimResult.refundReason,
+    });
+
+    return {
+      payment: flagged ?? claimedPayment,
+      order: claimResult.order,
+      alreadyProcessed: false,
+      refundRequired: true,
+    };
+  }
+
+  const claimedOrder = claimResult.order;
+  const [buyer, seller, listing] = await Promise.all([
+    User.findById(claimedOrder.buyerId).select("name email").lean(),
+    User.findById(claimedOrder.sellerId).select("name email").lean(),
+    Listing.findById(claimedOrder.listingId).select("title").lean(),
+  ]);
+
+  const listingTitle = listing?.title ?? "your Bodlo item";
+
+  await Promise.allSettled([
+    createNotification({
+      userId: claimedOrder.buyerId,
+      type: "payment_confirmed",
+      title: "Payment Confirmed",
+      href: "/dashboard/user/orders",
+      message: `Your payment of ৳${claimedPayment.amount.toLocaleString("en-BD")} for "${listingTitle}" is confirmed.`,
+    }),
+    createNotification({
+      userId: claimedOrder.sellerId,
+      type: "item_sold",
+      title: "Item Sold!",
+      href: "/dashboard/seller/orders",
+      message: `"${listingTitle}" has been sold and paid (৳${claimedPayment.amount.toLocaleString("en-BD")}). Please prepare to ship.`,
+    }),
+    ...(buyer && seller
+      ? [
+          sendOrderConfirmationEmail(buyer.email, buyer.name, {
+            receiptNumber:
+              claimedPayment.receiptNumber || claimedPayment.transactionId,
+            listingTitle,
+            amount: claimedPayment.amount,
+            transactionId: claimedPayment.transactionId,
+          }),
+          sendNewSaleEmail(seller.email, seller.name, {
+            listingTitle,
+            amount: claimedPayment.amount,
+            buyerName: buyer.name,
+          }),
+        ]
+      : []),
+  ]);
+
+  return {
+    payment: claimedPayment,
+    order: claimedOrder,
+    alreadyProcessed: false,
+    refundRequired: false,
+  };
 }
 
 export const initSSLCommerzPayment = catchAsync(
@@ -540,6 +808,13 @@ export const initSSLCommerzPayment = catchAsync(
       throw new AppError(403, "Only the buyer of this order can pay for it");
     }
 
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new AppError(
+        400,
+        `Cannot pay for an order with status "${order.status}"`
+      );
+    }
+
     const [listing, buyer, existingPaid] = await Promise.all([
       Listing.findById(order.listingId).populate("categoryId", "name").lean(),
       User.findById(order.buyerId).select("name email phone address location").lean(),
@@ -549,16 +824,27 @@ export const initSSLCommerzPayment = catchAsync(
       }),
     ]);
 
-    if (!listing) {
-      throw new AppError(404, "Associated listing not found");
-    }
-
     if (order.paymentStatus === "paid" || existingPaid) {
       throw new AppError(409, "This order has already been paid");
     }
 
+    if (order.status !== "pending") {
+      throw new AppError(
+        409,
+        `Cannot initiate payment for an order with status "${order.status}"`
+      );
+    }
+
+    if (!listing) {
+      throw new AppError(404, "Associated listing not found");
+    }
+
     if (listing.status === "sold") {
       throw new AppError(409, "This listing has already been sold");
+    }
+
+    if (listing.status !== "approved" && listing.status !== "active") {
+      throw new AppError(400, "This listing is no longer available for purchase");
     }
 
     const transactionId = `BODLO-${Date.now()}-${crypto
@@ -632,7 +918,20 @@ export const handleSSLCommerzSuccess = catchAsync(
     }
 
     try {
-      const { payment } = await finalizeVerifiedPayment(tranId, valId);
+      const { payment, refundRequired } = await finalizeVerifiedPayment(
+        tranId,
+        valId
+      );
+      if (refundRequired) {
+        res.redirect(
+          302,
+          `${clientBase}/payment/fail?reason=refund_required&tranId=${encodeURIComponent(
+            tranId
+          )}&orderId=${encodeURIComponent(payment.orderId.toString())}`
+        );
+        return;
+      }
+
       res.redirect(
         302,
         `${clientBase}/payment/success?tranId=${encodeURIComponent(
@@ -657,15 +956,20 @@ export const handleSSLCommerzFail = catchAsync(
       const payment = await Payment.findOne({ transactionId: tranId });
       if (
         payment &&
-        payment.status !== "succeeded" &&
-        payment.status !== "paid"
+        !TERMINAL_PAYMENT_STATUSES.includes(
+          payment.status as (typeof TERMINAL_PAYMENT_STATUSES)[number]
+        )
       ) {
         payment.status = "failed";
         payment.gatewayResponse = (req.body ?? {}) as Record<string, unknown>;
         await payment.save();
 
         await Order.updateOne(
-          { _id: payment.orderId, paymentStatus: { $ne: "paid" } },
+          {
+            _id: payment.orderId,
+            paymentStatus: { $ne: "paid" },
+            status: "pending",
+          },
           { $set: { paymentStatus: "failed" } }
         );
       }
@@ -707,7 +1011,9 @@ export const handleSSLCommerzIpn = catchAsync(
     const valId = String(req.body?.val_id || "");
 
     if (tranId && valId) {
-      await finalizeVerifiedPayment(tranId, valId).catch(() => undefined);
+      await finalizeVerifiedPayment(tranId, valId).catch((error) => {
+        console.error("[SSLCommerz IPN]", error);
+      });
     }
 
     res.status(200).json({ received: true });
