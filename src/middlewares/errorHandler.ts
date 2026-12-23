@@ -4,7 +4,12 @@ import { ZodError } from "zod";
 import { env } from "../config/env.js";
 import { AppError } from "../utils/AppError.js";
 
-export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
+export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+
   let statusCode = 500;
   let message = "Internal server error";
   let errors: unknown;
@@ -28,7 +33,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     }));
   } else if (err instanceof mongoose.Error.CastError) {
     statusCode = 400;
-    message = `Invalid ${err.path}: ${String(err.value)}`;
+    message = `Invalid ${err.path}`;
   } else if (
     typeof err === "object" &&
     err !== null &&
@@ -39,8 +44,28 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     const keyValue = (err as { keyValue?: Record<string, unknown> }).keyValue;
     const field = keyValue ? Object.keys(keyValue)[0] : "field";
     message = `Duplicate value for ${field}`;
-  } else if (err instanceof Error) {
+  } else if (
+    err instanceof SyntaxError &&
+    "status" in err &&
+    (err as { status?: number }).status === 400 &&
+    "body" in err
+  ) {
+    statusCode = 400;
+    message = "Invalid JSON payload";
+  } else if (
+    typeof err === "object" &&
+    err !== null &&
+    "type" in err &&
+    (err as { type?: string }).type === "entity.too.large"
+  ) {
+    statusCode = 413;
+    message = "Request payload is too large";
+  } else if (err instanceof Error && env.nodeEnv === "development") {
     message = err.message || message;
+  }
+
+  if (statusCode >= 500 && env.nodeEnv !== "test") {
+    console.error("[Bodlo API Error]", err);
   }
 
   res.status(statusCode).json({
