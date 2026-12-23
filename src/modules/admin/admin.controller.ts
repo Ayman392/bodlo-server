@@ -245,7 +245,7 @@ export const getAdminTransactions = catchAsync(
     const [payments, total, summaryAgg] = await Promise.all([
       Payment.find(filter)
         .select(
-          "_id orderId buyerId sellerId transactionId receiptNumber amount currency method provider status cardType paidAt createdAt"
+          "_id orderId buyerId sellerId transactionId receiptNumber amount currency method provider status refundReason cardType paidAt createdAt"
         )
         .populate("buyerId", "name email")
         .populate("sellerId", "name email businessName")
@@ -269,6 +269,8 @@ export const getAdminTransactions = catchAsync(
         paidCount: number;
         pendingCount: number;
         failedCount: number;
+        refundRequiredAmount: number;
+        refundRequiredCount: number;
         refundedAmount: number;
         refundedCount: number;
       }>([
@@ -298,6 +300,16 @@ export const getAdminTransactions = catchAsync(
                 $cond: [{ $in: ["$status", ["failed", "cancelled"]] }, 1, 0],
               },
             },
+            refundRequiredAmount: {
+              $sum: {
+                $cond: [{ $eq: ["$status", "refund_required"] }, "$amount", 0],
+              },
+            },
+            refundRequiredCount: {
+              $sum: {
+                $cond: [{ $eq: ["$status", "refund_required"] }, 1, 0],
+              },
+            },
             refundedAmount: {
               $sum: {
                 $cond: [{ $eq: ["$status", "refunded"] }, "$amount", 0],
@@ -318,6 +330,8 @@ export const getAdminTransactions = catchAsync(
       paidCount: 0,
       pendingCount: 0,
       failedCount: 0,
+      refundRequiredAmount: 0,
+      refundRequiredCount: 0,
       refundedAmount: 0,
       refundedCount: 0,
     };
