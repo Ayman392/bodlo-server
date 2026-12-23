@@ -19,7 +19,15 @@ export const paymentIdParamSchema = z.object({
 
 export const listPaymentsQuerySchema = z.object({
   status: z
-    .enum(["pending", "paid", "succeeded", "failed", "cancelled", "refunded"])
+    .enum([
+      "pending",
+      "paid",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "refund_required",
+      "refunded",
+    ])
     .optional(),
   method: z.string().trim().optional(),
   page: z.coerce.number().int().min(1).default(1),

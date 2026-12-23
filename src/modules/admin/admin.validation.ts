@@ -32,7 +32,16 @@ export const adminPromoteUserBodySchema = z
 
 export const adminListTransactionsQuerySchema = z.object({
   status: z
-    .enum(["all", "paid", "succeeded", "pending", "failed", "cancelled", "refunded"])
+    .enum([
+      "all",
+      "paid",
+      "succeeded",
+      "pending",
+      "failed",
+      "cancelled",
+      "refund_required",
+      "refunded",
+    ])
     .optional(),
   search: z.string().trim().optional(),
   page: z.coerce.number().int().min(1).default(1),
