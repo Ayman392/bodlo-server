@@ -60,6 +60,56 @@ export const createReview = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+export const getFeaturedReviews = catchAsync(
+  async (req: Request, res: Response) => {
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(12, Math.max(1, Math.floor(rawLimit)))
+      : 6;
+
+    const reviews = await Review.find({ rating: { $gte: 4 } })
+      .populate("reviewerId", "name profileImage image location")
+      .populate("listingId", "title")
+      .sort({ rating: -1, createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    const data = reviews.map((review) => {
+      const reviewer =
+        typeof review.reviewerId === "object" && review.reviewerId !== null
+          ? (review.reviewerId as {
+              name?: string;
+              profileImage?: string;
+              image?: string;
+              location?: string;
+            })
+          : null;
+      const listing =
+        typeof review.listingId === "object" && review.listingId !== null
+          ? (review.listingId as { title?: string })
+          : null;
+
+      return {
+        _id: review._id,
+        rating: review.rating,
+        comment: review.comment || "",
+        createdAt: review.createdAt,
+        reviewer: {
+          name: reviewer?.name || "Bodlo Member",
+          avatar: reviewer?.profileImage || reviewer?.image || "",
+          location: reviewer?.location || "Bangladesh",
+        },
+        listingTitle: listing?.title || "",
+      };
+    });
+
+    sendResponse(res, 200, {
+      message: "Featured reviews fetched successfully",
+      data,
+    });
+  }
+);
+
 export const getSellerReviews = catchAsync(
   async (req: Request, res: Response) => {
     const sellerId = String(req.params.sellerId);

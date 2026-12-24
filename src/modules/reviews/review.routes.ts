@@ -4,6 +4,7 @@ import { validateRequest } from "../../middlewares/validateRequest.js";
 import {
   createReview,
   deleteReviewAdmin,
+  getFeaturedReviews,
   getListingReviews,
   getMyReviews,
   getSellerReviews,
@@ -26,6 +27,9 @@ router.post(
   validateRequest({ body: createReviewSchema }),
   createReview
 );
+
+// Public featured reviews for homepage testimonials
+router.get("/featured", getFeaturedReviews);
 
 // Authenticated user's own reviews (written or received via ?scope=received)
 router.get(
