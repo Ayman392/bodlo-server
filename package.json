@@ -4,6 +4,9 @@
   "description": "Bodlo - Role-based community buy-and-sell marketplace API server",
   "type": "module",
   "main": "dist/src/server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
