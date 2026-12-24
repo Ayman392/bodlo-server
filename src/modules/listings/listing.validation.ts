@@ -26,6 +26,15 @@ export const listingSortValues = [
   "popular",
 ] as const;
 
+export const adminListingSortValues = [
+  "newest",
+  "oldest",
+  "price_asc",
+  "price_desc",
+  "views_desc",
+  "status",
+] as const;
+
 export const listingIdParamSchema = z.object({
   id: objectIdSchema,
 });
@@ -120,6 +129,7 @@ export const adminListListingsQuerySchema = z.object({
   category: z.string().trim().optional(),
   status: z.enum(listingStatusValues).optional(),
   featured: z.enum(["true", "false"]).optional(),
+  sort: z.enum(adminListingSortValues).default("newest"),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });

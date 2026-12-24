@@ -606,9 +606,29 @@ export const deleteListingSeller = catchAsync(
   }
 );
 
+function buildAdminSortStage(
+  sort: "newest" | "oldest" | "price_asc" | "price_desc" | "views_desc" | "status"
+): Record<string, SortOrder> {
+  switch (sort) {
+    case "oldest":
+      return { createdAt: 1 };
+    case "price_asc":
+      return { price: 1, createdAt: -1 };
+    case "price_desc":
+      return { price: -1, createdAt: -1 };
+    case "views_desc":
+      return { views: -1, createdAt: -1 };
+    case "status":
+      return { status: 1, createdAt: -1 };
+    case "newest":
+    default:
+      return { createdAt: -1 };
+  }
+}
+
 export const listListingsAdmin = catchAsync(
   async (req: Request, res: Response) => {
-    const { search, category, status, featured, page, limit } =
+    const { search, category, status, featured, sort, page, limit } =
       adminListListingsQuerySchema.parse(req.query);
 
     const filter: Record<string, unknown> = {};
@@ -644,7 +664,7 @@ export const listListingsAdmin = catchAsync(
       Listing.find(filter)
         .populate("categoryId", "name slug image")
         .populate("sellerId", "name email profileImage location isVerified businessName sellerStatus")
-        .sort({ createdAt: -1 })
+        .sort(buildAdminSortStage(sort))
         .skip(skip)
         .limit(limit)
         .lean(),
