@@ -72,13 +72,27 @@ async function queryPaginatedOrders(
   req: Request,
   baseFilter: Record<string, unknown>
 ) {
-  const { status, orderStatus, paymentStatus, page, limit } =
+  const { status, orderStatus, paymentStatus, from, to, page, limit } =
     listOrdersQuerySchema.parse(req.query);
 
   const filter: Record<string, unknown> = { ...baseFilter };
   const resolvedStatus = status || orderStatus;
   if (resolvedStatus) filter.status = resolvedStatus;
   if (paymentStatus) filter.paymentStatus = paymentStatus;
+  if (from || to) {
+    const createdAtFilter: Record<string, Date> = {};
+    if (from) {
+      createdAtFilter.$gte = /^\d{4}-\d{2}-\d{2}$/.test(from)
+        ? new Date(`${from}T00:00:00.000Z`)
+        : new Date(from);
+    }
+    if (to) {
+      createdAtFilter.$lte = /^\d{4}-\d{2}-\d{2}$/.test(to)
+        ? new Date(`${to}T23:59:59.999Z`)
+        : new Date(to);
+    }
+    filter.createdAt = createdAtFilter;
+  }
 
   const skip = (page - 1) * limit;
 
@@ -653,14 +667,7 @@ export const updateOrderStatusByRole = catchAsync(
       return;
     }
 
-    // confirmed by approved seller/admin; delivered only by buyer (above) or admin
-    if (targetStatus === "delivered" && !isAdmin) {
-      throw new AppError(
-        403,
-        "Only the buyer or an administrator can mark an order as delivered."
-      );
-    }
-
+    // confirmed or delivered by approved seller/admin (buyer confirmation handled above)
     if (targetStatus === "confirmed" && order.status !== "pending") {
       throw new AppError(
         400,
@@ -687,13 +694,41 @@ export const updateOrderStatusByRole = catchAsync(
       delivered: "Order Delivered",
     };
 
-    await createNotification({
-      userId: order.buyerId,
-      type: `order_${targetStatus}`,
-      title: titleMap[targetStatus] || "Order Updated",
-      href: "/dashboard/user/orders",
-      message: `Your order status has been updated to "${targetStatus}".`,
-    });
+    if (targetStatus === "delivered") {
+      const [buyer, listing] = await Promise.all([
+        User.findById(order.buyerId).select("name email").lean(),
+        Listing.findById(order.listingId).select("title").lean(),
+      ]);
+      const listingTitle = listing?.title ?? "your Bodlo item";
+
+      await Promise.allSettled([
+        createNotification({
+          userId: order.buyerId,
+          type: "order_delivered",
+          title: "Order Delivered",
+          href: `/dashboard/user/orders/${order._id.toString()}`,
+          message: `Your order for "${listingTitle}" has been marked as delivered.`,
+        }),
+        buyer
+          ? sendOrderStatusUpdateEmail({
+              to: buyer.email,
+              recipientName: buyer.name,
+              orderId: order._id.toString(),
+              listingTitle,
+              status: "delivered",
+              dashboardPath: `/dashboard/user/orders/${order._id.toString()}`,
+            })
+          : Promise.resolve(),
+      ]);
+    } else {
+      await createNotification({
+        userId: order.buyerId,
+        type: `order_${targetStatus}`,
+        title: titleMap[targetStatus] || "Order Updated",
+        href: "/dashboard/user/orders",
+        message: `Your order status has been updated to "${targetStatus}".`,
+      });
+    }
 
     sendResponse(res, 200, {
       message: `Order marked as ${targetStatus}`,

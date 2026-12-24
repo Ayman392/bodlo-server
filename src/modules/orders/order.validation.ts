@@ -32,13 +32,39 @@ export const createOrderSchema = z
     }
   );
 
-export const listOrdersQuerySchema = z.object({
-  status: z.enum(orderStatusValues).optional(),
-  orderStatus: z.enum(orderStatusValues).optional(),
-  paymentStatus: z.enum(["unpaid", "paid", "failed", "refunded"]).optional(),
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-});
+const dateQuerySchema = z
+  .string()
+  .trim()
+  .refine((val) => !Number.isNaN(Date.parse(val)), {
+    message: "Invalid date format",
+  });
+
+export const listOrdersQuerySchema = z
+  .object({
+    status: z.enum(orderStatusValues).optional(),
+    orderStatus: z.enum(orderStatusValues).optional(),
+    paymentStatus: z.enum(["unpaid", "paid", "failed", "refunded"]).optional(),
+    from: dateQuerySchema.optional(),
+    to: dateQuerySchema.optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .refine(
+    (q) => {
+      if (!q.from || !q.to) return true;
+      const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(q.from)
+        ? new Date(`${q.from}T00:00:00.000Z`)
+        : new Date(q.from);
+      const toDate = /^\d{4}-\d{2}-\d{2}$/.test(q.to)
+        ? new Date(`${q.to}T23:59:59.999Z`)
+        : new Date(q.to);
+      return fromDate.getTime() <= toDate.getTime();
+    },
+    {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    }
+  );
 
 export const adminOrderStatusSchema = z.object({
   status: z.enum(["cancelled", "refunded"]),

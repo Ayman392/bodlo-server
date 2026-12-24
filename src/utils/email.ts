@@ -229,7 +229,7 @@ export async function sendOrderPaymentConfirmationEmails(params: {
   const buyerOrderUrl = escapeHtml(
     buildClientUrl(`/dashboard/user/orders/${encodeURIComponent(params.orderId)}`)
   );
-  const sellerOrdersUrl = escapeHtml(buildClientUrl("/dashboard/seller/orders"));
+  const sellerOrdersUrl = escapeHtml(buildClientUrl("/dashboard/seller/sales"));
 
   await Promise.allSettled([
     sendBodloEmail({
@@ -285,7 +285,7 @@ export async function sendOrderStatusUpdateEmail(params: {
 
   const defaultPath =
     params.status === "delivered"
-      ? "/dashboard/seller/orders"
+      ? "/dashboard/seller/sales"
       : params.status === "shipped"
         ? `/dashboard/user/orders/${encodeURIComponent(params.orderId)}`
         : "/dashboard/user/orders";

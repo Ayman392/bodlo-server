@@ -766,7 +766,7 @@ export async function finalizeVerifiedPayment(tranId: string, valId: string) {
       userId: claimedOrder.sellerId,
       type: "item_sold",
       title: "Item Sold!",
-      href: "/dashboard/seller/orders",
+      href: "/dashboard/seller/sales",
       message: `"${listingTitle}" has been sold and paid (৳${claimedPayment.amount.toLocaleString("en-BD")}). Please prepare to ship.`,
     }),
     ...(buyer && seller
