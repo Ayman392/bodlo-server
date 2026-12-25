@@ -58,7 +58,7 @@ Next.js (App Router), TypeScript and Tailwind CSS on the front end. Express, Mon
 | API | `express`, `cors`, `helmet`, `cookie-parser`, `morgan`, `dotenv`, `zod` |
 | Database | `mongoose`, `mongodb` |
 | Auth | `better-auth`, `jose`, `jsonwebtoken`, `bcryptjs` |
-| Services | `@google/genai`, `pusher`, `resend`, `stripe` |
+| Services | `@google/genai`, `pusher`, `resend`, SSLCommerz (direct API, no package) |
 
 ## Run it locally
 
