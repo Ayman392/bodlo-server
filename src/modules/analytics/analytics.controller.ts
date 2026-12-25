@@ -237,6 +237,7 @@ export const getSellerAnalytics = catchAsync(
       monthlyRevenue,
       orderStatusBreakdown,
       topListings,
+      recentOrders,
     ] = await Promise.all([
       Listing.aggregate([
         { $match: { sellerId } },
@@ -422,6 +423,46 @@ export const getSellerAnalytics = catchAsync(
         .sort({ views: -1 })
         .limit(5)
         .lean(),
+
+      Order.aggregate([
+        { $match: { sellerId } },
+        { $sort: { createdAt: -1 } },
+        { $limit: 5 },
+        {
+          $lookup: {
+            from: "listings",
+            localField: "listingId",
+            foreignField: "_id",
+            as: "listing",
+          },
+        },
+        {
+          $unwind: { path: "$listing", preserveNullAndEmptyArrays: true },
+        },
+        {
+          $lookup: {
+            from: "users",
+            localField: "buyerId",
+            foreignField: "_id",
+            as: "buyer",
+          },
+        },
+        {
+          $unwind: { path: "$buyer", preserveNullAndEmptyArrays: true },
+        },
+        {
+          $project: {
+            _id: 1,
+            listingId: "$listing._id",
+            listingTitle: { $ifNull: ["$listing.title", "Untitled Listing"] },
+            buyerName: { $ifNull: ["$buyer.name", "Unknown Buyer"] },
+            amount: 1,
+            paymentStatus: 1,
+            status: 1,
+            createdAt: 1,
+          },
+        },
+      ]),
     ]);
 
     const totalListings = listingsByStatusAgg.reduce(
@@ -453,6 +494,7 @@ export const getSellerAnalytics = catchAsync(
     const overview = {
       totalRevenue: paymentRevenueAgg[0]?.totalRevenue ?? salesStats.salesRevenue,
       totalOrders: salesStats.ordersReceived,
+      pendingShipments: salesStats.pendingShipments,
       deliveredOrders: salesStats.deliveredOrders,
       activeListings: countByListingStatus("approved") + countByListingStatus("active"),
       soldListings: countByListingStatus("sold"),
@@ -474,6 +516,7 @@ export const getSellerAnalytics = catchAsync(
         monthlyRevenue,
         orderStatusBreakdown,
         topListings,
+        recentOrders,
       },
     });
   }
