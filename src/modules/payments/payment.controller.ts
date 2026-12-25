@@ -25,8 +25,8 @@ import { listPaymentsQuerySchema } from "./payment.validation.js";
 let stripeClient: Stripe | null = null;
 
 const TERMINAL_PAYMENT_STATUSES = [
-  "succeeded",
   "paid",
+  "succeeded",
   "refund_required",
   "refunded",
 ] as const;
@@ -608,7 +608,11 @@ export const getMyPayments = catchAsync(async (req: Request, res: Response) => {
       { sellerId: req.user!.id },
     ],
   };
-  if (status) filter.status = status;
+  if (status === "paid" || status === "succeeded") {
+    filter.status = { $in: ["paid", "succeeded"] };
+  } else if (status) {
+    filter.status = status;
+  }
   if (method) filter.method = method;
 
   const skip = (page - 1) * limit;
@@ -698,7 +702,7 @@ export async function finalizeVerifiedPayment(tranId: string, valId: string) {
     },
     {
       $set: {
-        status: "succeeded",
+        status: "paid",
         valId,
         bankTranId: validation.bank_tran_id,
         cardType: validation.card_type,
@@ -1081,7 +1085,7 @@ export const getPaymentReceipt = catchAsync(
         bankTranId: payment.bankTranId || null,
         amount: payment.amount,
         currency: payment.currency || "BDT",
-        status: payment.status,
+        status: payment.status === "succeeded" ? "paid" : payment.status,
         paidAt: payment.paidAt || payment.createdAt,
         buyer: orderDoc?.buyerId ?? null,
         seller: orderDoc?.sellerId ?? null,
@@ -1108,7 +1112,11 @@ export const getAdminPayments = catchAsync(
     );
 
     const filter: Record<string, unknown> = {};
-    if (status) filter.status = status;
+    if (status === "paid" || status === "succeeded") {
+      filter.status = { $in: ["paid", "succeeded"] };
+    } else if (status) {
+      filter.status = status;
+    }
     if (method) filter.method = method;
 
     const skip = (page - 1) * limit;

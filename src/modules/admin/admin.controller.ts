@@ -742,7 +742,7 @@ export const getAdminTransactions = catchAsync(
 
     const filter: Record<string, unknown> = {};
     if (status && status !== "all") {
-      if (status === "paid") {
+      if (status === "paid" || status === "succeeded") {
         filter.status = { $in: ["paid", "succeeded"] };
       } else if (status === "failed") {
         filter.status = { $in: ["failed", "cancelled"] };

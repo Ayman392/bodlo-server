@@ -182,14 +182,22 @@ export const getAdminOrders = catchAsync(
 export const getOrderById = catchAsync(async (req: Request, res: Response) => {
   const id = String(req.params.id);
 
-  const [order, payment] = await Promise.all([
+  const [order, payments] = await Promise.all([
     Order.findById(id)
       .populate("listingId", "title images price condition location status")
       .populate("buyerId", "name email profileImage phone address")
       .populate("sellerId", "name email businessName profileImage phone")
       .lean(),
-    Payment.findOne({ orderId: id }).select("-gatewayResponse").lean(),
+    Payment.find({ orderId: id })
+      .select("-gatewayResponse")
+      .sort({ createdAt: -1 })
+      .lean(),
   ]);
+
+  const payment =
+    payments.find((p) => p.status === "paid" || p.status === "succeeded") ??
+    payments[0] ??
+    null;
 
   if (!order) {
     throw new AppError(404, "Order not found");
