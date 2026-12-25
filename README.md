@@ -4,7 +4,7 @@
 
 Bodlo is a marketplace for buying and selling pre-owned goods. Social media buy-and-sell groups offer no seller checks, proper search or safe payment. Here, sellers are approved before they sell, listings are reviewed before they appear, and payment goes through SSLCommerz.
 
-**Live site:** `https://bodlo.netlify.app`
+**Live site:** `https://bodlo.vercel.app`
 **API:** `https://bodlo-server.vercel.app/`
 **Repositories:** [client](https://github.com/Ayman392/bodlo-client) and [server](https://github.com/Ayman392/bodlo-server)
 
