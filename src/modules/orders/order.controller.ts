@@ -62,6 +62,19 @@ export const createOrder = catchAsync(async (req: Request, res: Response) => {
     notes,
   });
 
+  const buyerName = req.user?.name?.trim() || "A buyer";
+  try {
+    await createNotification({
+      userId: listing.sellerId,
+      type: "order_placed",
+      title: "New Order Placed",
+      href: "/dashboard/seller/sales",
+      message: `${buyerName} placed an order for "${listing.title}" (৳${listing.price.toLocaleString("en-BD")}). Awaiting payment.`,
+    });
+  } catch (error) {
+    console.error("[createOrder] Failed to send seller notification:", error);
+  }
+
   sendResponse(res, 201, {
     message: "Order created successfully. Proceed to payment to confirm.",
     data: order,
